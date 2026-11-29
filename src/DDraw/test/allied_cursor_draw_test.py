@@ -19,6 +19,7 @@ STUBS = r'''
 #include <iostream>
 #include <vector>
 #include "AlliedCursors.h"
+#include "AlliedCursorDraw.h"
 #include "AlliedCursorGeometry.h"
 class Label; // Existing UI class declared by the real dialog headers.
 using HWND = void*;
@@ -85,7 +86,7 @@ int main() {
     std::vector<char> pixels(height*pitch,64);
 #if !ALLIED_CURSORS_ENABLE
     assert(!AlliedCursorDraw::Sample(&ta,position));
-    AlliedCursorDraw::Draw(pixels.data(),width,height,pitch,ta,views);
+    AlliedCursorDraw::Draw(pixels.data(),width,height,pitch,ta,views,AlliedCursorDraw::Pass::Battlefield);
     for (char c:pixels) assert(c==64);
     assert(terrainReads==0 && megaReads==0);
 #else
@@ -111,7 +112,10 @@ int main() {
     ta.EyeBallMapXPos=-40;assert(!AlliedCursorDraw::Sample(&ta,position));ta.EyeBallMapXPos=0;
     views[1].visible=true;views[1].x=16;views[1].y=16;views[1].color=0;
     const int readsBefore=terrainReads;
-    AlliedCursorDraw::Draw(pixels.data(),width,height,pitch,ta,views);
+    // A pass for the inactive map must not paint onto the wrong surface.
+    AlliedCursorDraw::Draw(pixels.data(),width,height,pitch,ta,views,AlliedCursorDraw::Pass::Megamap);
+    for (char c:pixels) assert(c==64);
+    AlliedCursorDraw::Draw(pixels.data(),width,height,pitch,ta,views,AlliedCursorDraw::Pass::Battlefield);
     assert(terrainReads==readsBefore);assert(static_cast<unsigned char>(pixels[24*pitch+24])==224);
     for(int y=0;y<height;++y)for(int x=0;x<pitch;++x)
         if(x<8||x>=56||y<8||y>=40)assert(pixels[y*pitch+x]==64);
@@ -122,7 +126,9 @@ int main() {
 #if USEMEGAMAP
     megaVisible=true;assert(AlliedCursorDraw::Sample(&ta,position));assert(position.X==48&&position.Y==48&&megaReads==1);
     std::fill(pixels.begin(),pixels.end(),64);views[1].x=48;views[1].y=48;
-    AlliedCursorDraw::Draw(pixels.data(),width,height,pitch,ta,views);
+    AlliedCursorDraw::Draw(pixels.data(),width,height,pitch,ta,views,AlliedCursorDraw::Pass::Battlefield);
+    for (char c:pixels) assert(c==64);
+    AlliedCursorDraw::Draw(pixels.data(),width,height,pitch,ta,views,AlliedCursorDraw::Pass::Megamap);
     assert(static_cast<unsigned char>(pixels[24*pitch+24])==224);
     // The strategic marker is smaller than its battlefield counterpart.
     assert(pixels[24*pitch+30]==64);megaVisible=false;

@@ -171,7 +171,7 @@ namespace AlliedCursorDraw
     }
 
     void Draw(char* pixels, int width, int height, int pitch,
-        const TAdynmemStruct& ta, const std::array<AlliedCursorView, 10>& views)
+        const TAdynmemStruct& ta, const std::array<AlliedCursorView, 10>& views, Pass pass)
     {
         if (!DataShare || DataShare->TAProgress != TAInGame || ta.FeatureMapSizeX <= 2 || ta.FeatureMapSizeY <= 8) return;
         Geometry::Surface surface = {reinterpret_cast<unsigned char*>(pixels), width, height, pitch, {}, PopupRect(ta)};
@@ -182,6 +182,9 @@ namespace AlliedCursorDraw
 #else
         const bool mega = false;
 #endif
+        // The megamap replaces the battlefield after TA unlocks its buffer.
+        // Render only on the surface that survives that composition step.
+        if ((pass == Pass::Megamap) != mega) return;
         const auto font = LabelFont(ta, mega);
         for (const auto& view : views)
         {
@@ -227,7 +230,7 @@ namespace AlliedCursorDraw
 namespace AlliedCursorDraw
 {
     bool Sample(TAdynmemStruct*, _Position_Dword&) { return false; }
-    void Draw(char*, int, int, int, const TAdynmemStruct&, const std::array<AlliedCursorView, 10>&) {}
+    void Draw(char*, int, int, int, const TAdynmemStruct&, const std::array<AlliedCursorView, 10>&, Pass) {}
 }
 
 #endif

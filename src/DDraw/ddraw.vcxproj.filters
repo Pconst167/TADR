@@ -72,6 +72,7 @@
     <ClCompile Include="MexUpgrade.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="PrependOrders.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="AlliedCursors.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="AlliedCursorTransport.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="AlliedCursorDraw.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UnitStatsData.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="UnitStatsPanel.cpp"><Filter>Source Files</Filter></ClCompile>
@@ -453,6 +454,8 @@
     <ClInclude Include="AlliedCursors.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="AlliedCursorProtocol.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="AlliedCursorGeometry.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="AlliedCursorMotion.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="AlliedCursorTransport.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="AlliedCursorDraw.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="UnitStatsCore.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="UnitStatsData.h"><Filter>Header Files</Filter></ClInclude>

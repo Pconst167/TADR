@@ -7,6 +7,8 @@
 #include "iddrawsurface.h"
 #include "tafunctions.h"
 #include "AlliedCursorProtocol.h"
+#include "AlliedCursorTransport.h"
+#include "AlliedCursorMotion.h"
 #include "ChatHijackIds.h"
 #include "GameTickHook.h"
 #include "PacketChatRouter.h"
@@ -22,6 +24,7 @@ namespace
         unsigned dpid = 0;
         Peer state;
         Transmitter tx;
+        AlliedCursorMotion::Motion motion;
         std::uint32_t probeAt = 0, ackAt = 0;
         bool probed = false, acknowledged = false;
     };
@@ -105,6 +108,7 @@ namespace
             const bool capable = peer.state.capable;
             peer.state.Expire(now);
             if (capable && !peer.state.capable) peer.tx = Transmitter();
+            if (!peer.state.Visible(now)) peer.motion.Reset();
         }
     }
     void Receive(unsigned fromDpid, const void* buffer)
@@ -126,9 +130,16 @@ namespace
             if (packet.kind == Position && !InMap(ta, point)) return;
             const std::uint32_t oldSession = peer.state.session;
             const bool wasCapable = peer.state.capable;
-            if (peer.state.Accept(packet, g_session, now)
-                && (oldSession != peer.state.session || (!wasCapable && peer.state.capable)))
-                peer.tx = Transmitter();
+            if (peer.state.Accept(packet, g_session, now))
+            {
+                if (oldSession != peer.state.session || (!wasCapable && peer.state.capable))
+                {
+                    peer.tx = Transmitter();
+                    peer.motion.Reset();
+                }
+                if (packet.kind == Position) peer.motion.Receive(point, now);
+                else if (!peer.state.Visible(now)) peer.motion.Reset();
+            }
             return;
         }
     }
@@ -195,7 +206,7 @@ namespace
                         if (Authorized(ta, slot) && static_cast<unsigned>(ta->Players[slot].DirectPlayID) == out.to)
                             allowed = out.packet.kind <= HelloAck || g_peers[slot].state.capable;
             }
-            if (allowed) HAPI_SendBuf(out.from, out.to, reinterpret_cast<const char*>(&out.packet), sizeof(out.packet));
+            if (allowed) AlliedCursorTransport::Send(out.from, out.to, out.packet);
         }
     }
 }
@@ -207,11 +218,12 @@ namespace AlliedCursors
         {
             std::lock_guard<std::mutex> lock(g_mutex);
             if (g_installed) return;
+            if (!AlliedCursorTransport::Install()) return;
             g_installed = true; Clear();
         }
         PacketChatRouter::GetInstance()->RegisterHandler(ChatHijackId::AlliedCursor, Receive);
         GameTickHook::GetInstance()->addCallback(OnGameTick);
-        IDDrawSurface::OutptTxt("[AlliedCursors] build=light-v1 wire=1 max-hz=10");
+        IDDrawSurface::OutptTxt("[AlliedCursors] build=light-v2-smooth wire=1 max-hz=10 ease-ms=70");
     }
     void UpdateLocal(const _Position_Dword* position, bool valid)
     {
@@ -235,9 +247,11 @@ namespace AlliedCursors
         {
             const Remote& peer = g_peers[slot];
             if (!peer.dpid || !peer.state.Visible(now) || !InMap(ta, peer.state.point)) continue;
+            const Point point = peer.motion.Sample(now);
+            if (!InMap(ta, point)) continue;
             AlliedCursorView& view = result[slot];
             view.visible = true; view.dpid = peer.dpid; view.playerSlot = slot;
-            view.x = peer.state.point.x; view.y = peer.state.point.y; view.z = peer.state.point.z;
+            view.x = point.x; view.y = point.y; view.z = point.z;
             view.receivedAt = peer.state.receivedAt;
             view.color = static_cast<unsigned char>(ta->Players[slot].PlayerInfo->PlayerLogoColor);
             std::size_t length = 0;

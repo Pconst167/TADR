@@ -2,7 +2,7 @@
 """Compile the production cursor controller with native TA/network mocks.
 
 The real controller, protocol, mutexes and packet generation run unchanged.
-Only native game structures, clock, tick/router registration and HAPI transport
+Only native game structures, clock, tick/router registration and transport
 are replaced. No test opens sockets or touches a running game.
 """
 
@@ -29,6 +29,8 @@ HARNESS = r'''
 #include <vector>
 #include "AlliedCursors.h"
 #include "AlliedCursorProtocol.h"
+#include "AlliedCursorMotion.h"
+#include "AlliedCursorTransport.h"
 #include "ChatHijackIds.h"
 using namespace AlliedCursorProtocol;
 constexpr unsigned WATCH = 0x40;
@@ -82,15 +84,20 @@ public:
 struct Sent { unsigned from, to; Packet packet; std::uint32_t at; };
 std::vector<Sent> sent;
 std::function<void(const Sent&)> onSend;
-int HAPI_SendBuf(unsigned from, unsigned to, const char* bytes, int length) {
-    assert(length == 65 && bytes);
+namespace AlliedCursorTransport {
+bool available=true;
+unsigned installations=0;
+bool Install() { ++installations;return available; }
+bool Send(unsigned from,unsigned to,const Packet& packet) {
+    const char* bytes=reinterpret_cast<const char*>(&packet);
     Sent event = {from,to,{},wallClock};
     std::memcpy(&event.packet,bytes,sizeof(event.packet));
     assert(Envelope(event.packet,ChatHijackId::AlliedCursor));
     assert(bytes[1] == 0 && bytes[6] == '-' && bytes[7] == '>' && bytes[64] == 0);
     sent.push_back(event);
-    if (onSend) onSend(event); // Synchronous HAPI callbacks must not deadlock the controller mutex.
-    return 1;
+    if (onSend) onSend(event); // Synchronous recorder callbacks must not deadlock the controller mutex.
+    return true;
+}
 }
 
 // PRODUCTION_SOURCE
@@ -144,9 +151,9 @@ struct World {
         auto ack=Make(ChatHijackId::AlliedCursor,HelloAck,remote);ack.echoSession=local;Deliver(slot,ack);
         return local;
     }
-    Packet PositionPacket(std::uint32_t serial=1,std::uint32_t remote=7001) {
+    Packet PositionPacket(std::uint32_t serial=1,std::uint32_t remote=7001,int x=321,int y=456,int z=12) {
         auto packet=Make(ChatHijackId::AlliedCursor,Position,remote);packet.sequence=serial;
-        packet.x=321;packet.y=456;packet.z=12;return packet;
+        packet.x=x;packet.y=y;packet.z=z;return packet;
     }
 };
 bool AnyVisible(TAdynmemStruct* ta) {
@@ -167,6 +174,14 @@ void TestInstallationAndLegacyPeer() {
     }
     assert(!sent.empty() && Positions()==0 && !AnyVisible(&world.ta));
     for (const auto& event:sent) assert(event.to==1001 && event.packet.kind==Hello);
+}
+void TestUnavailableTransportDoesNotArmFeature() {
+    AlliedCursorTransport::available=false;
+    AlliedCursors::Install();
+    assert(AlliedCursorTransport::installations==1);
+    assert(PacketChatRouter::GetInstance()->registrations==0);
+    assert(GameTickHook::GetInstance()->callbacks.empty());
+    AlliedCursorTransport::available=true;
 }
 void TestNativePrivacyAndPeerEligibility() {
     for (int reason=0;reason<9;++reason) {
@@ -251,6 +266,107 @@ void TestFreshnessAndBounds() {
     assert(Positions()==0);
     assert(std::any_of(sent.begin(),sent.end(),[](const Sent& p){return p.packet.kind==Hidden;}));
 }
+AlliedCursorView ExpectMotion(World& world,std::uint32_t now,int x,int y=456,int z=12) {
+    wallClock=now;
+    const auto view=AlliedCursors::Snapshot(&world.ta)[1];
+    if(!view.visible || view.x!=x || view.y!=y || view.z!=z)
+        std::cerr << "Motion at " << now << ": visible=" << view.visible << " got " << view.x << ','
+            << view.y << ',' << view.z << " expected " << x << ',' << y << ',' << z << '\n';
+    assert(view.visible && view.x==x && view.y==y && view.z==z);
+    return view;
+}
+void TestShortVisualEaseInActualSnapshot() {
+    World world;world.Handshake();
+    world.Deliver(1,world.PositionPacket(1,7001,100,200,30));
+    ExpectMotion(world,10000,100,200,30); // First appearance has no added delay.
+    wallClock=10100;world.Deliver(1,world.PositionPacket(2,7001,170,130,100));
+    ExpectMotion(world,10100,100,200,30);
+    const auto view=ExpectMotion(world,10135,135,165,65);
+    assert(view.receivedAt==10100 && view.color==1 && std::string(view.name)=="Player1");
+    // Heartbeats at the same coordinate must not restart an unfinished ease.
+    world.Deliver(1,world.PositionPacket(3,7001,170,130,100));
+    ExpectMotion(world,10170,170,130,100);
+    ExpectMotion(world,10200,170,130,100);
+    wallClock=10210;world.Deliver(1,world.PositionPacket(4,7001,240,200,30));
+    ExpectMotion(world,10230,190,150,80);
+    // Irregular delivery can retarget mid-ease without a visible jump.
+    world.Deliver(1,world.PositionPacket(5,7001,310,270,100));
+    ExpectMotion(world,10230,190,150,80);
+    ExpectMotion(world,10265,250,210,90);
+    ExpectMotion(world,10300,310,270,100);
+    // Old and invalid packets cannot disturb the presentation history.
+    world.Deliver(1,world.PositionPacket(4,7001,900,900,10));
+    world.Deliver(1,world.PositionPacket(6,7001,2000,900,10));
+    ExpectMotion(world,10300,310,270,100);
+    wallClock=10400;world.Deliver(1,world.PositionPacket(6,7001,900,900,10));
+    ExpectMotion(world,10400,900,900,10); // A map jump snaps; no cross-map sweep.
+    ExpectMotion(world,11500,900,900,10); // Stopped pointers do not extrapolate.
+}
+void TestVisualMotionResetsWithVisibilityAndSessions() {
+    {
+        World world;const auto local=world.Handshake();
+        world.Deliver(1,world.PositionPacket(1,7001,100));
+        wallClock=10100;world.Deliver(1,world.PositionPacket(2,7001,170));
+        ExpectMotion(world,10135,135);
+        auto hidden=Make(ChatHijackId::AlliedCursor,Hidden,7001);hidden.sequence=3;world.Deliver(1,hidden);
+        assert(!AnyVisible(&world.ta));
+        wallClock=10136;world.Deliver(1,world.PositionPacket(4,7001,180));
+        ExpectMotion(world,10136,180); // Returning from hidden starts at the real point.
+        wallClock=10200;world.Deliver(1,world.PositionPacket(5,7001,250));
+        auto hello=Make(ChatHijackId::AlliedCursor,Hello,8001);world.Deliver(1,hello);
+        assert(!AnyVisible(&world.ta));
+        auto ack=Make(ChatHijackId::AlliedCursor,HelloAck,8001);ack.echoSession=local;world.Deliver(1,ack);
+        world.Deliver(1,world.PositionPacket(1,8001,260));
+        ExpectMotion(world,10200,260);
+        world.Deliver(1,world.PositionPacket(999,7001,270)); // Old session cannot restart easing.
+        ExpectMotion(world,10200,260);
+    }
+    for (bool observedExpiry:{false,true}) {
+        World world;world.Handshake();world.Deliver(1,world.PositionPacket(1,7001,100));
+        wallClock=10100;world.Deliver(1,world.PositionPacket(2,7001,170));
+        wallClock=12100;
+        if(observedExpiry)assert(!AnyVisible(&world.ta));
+        world.Deliver(1,world.PositionPacket(3,7001,180));
+        ExpectMotion(world,12100,180); // Also snaps if no render occurred during the expired gap.
+    }
+    {
+        World world;const auto local=world.Handshake();
+        world.Deliver(1,world.PositionPacket(1,7001,100));
+        wallClock=10100;world.Deliver(1,world.PositionPacket(2,7001,170));
+        wallClock=25100;assert(!AnyVisible(&world.ta)); // Capability expiry clears presentation too.
+        auto ack=Make(ChatHijackId::AlliedCursor,HelloAck,7001);ack.echoSession=local;world.Deliver(1,ack);
+        world.Deliver(1,world.PositionPacket(1,7001,180));
+        ExpectMotion(world,25100,180);
+    }
+    for(int reset=0;reset<3;++reset) {
+        World world;world.Handshake();world.Deliver(1,world.PositionPacket(1,7001,100));
+        wallClock=10100;world.Deliver(1,world.PositionPacket(2,7001,170));
+        ExpectMotion(world,10135,135);
+        if(reset==0)world.Ally(1,false);
+        if(reset==1)world.ta.Players[1].DirectPlayID=2001;
+        if(reset==2)shared.TAProgress=0;
+        assert(!AnyVisible(&world.ta));
+        world.Ally(1,true);shared.TAProgress=TAInGame;
+        sent.clear();
+        world.Handshake();world.Deliver(1,world.PositionPacket(1,7001,180));
+        ExpectMotion(world,10135,180);
+    }
+}
+void TestVisualMotionClockWrapAndMapBounds() {
+    World world;wallClock=0xFFFFFF00u;world.Handshake();
+    world.Deliver(1,world.PositionPacket(1,7001,100,200,30));
+    wallClock=0xFFFFFFF0u;world.Deliver(1,world.PositionPacket(2,7001,170,270,100));
+    ExpectMotion(world,0x13u,135,235,65);
+    ExpectMotion(world,0x36u,170,270,100);
+    // World-space snapshots are shared by normal-map and megamap projectors;
+    // smoothing retains map/height coordinates rather than interpolating pixels.
+    auto view=ExpectMotion(world,0x36u,170,270,100);
+    assert(view.x>=0 && view.x<world.ta.FeatureMapSizeX*16
+        && view.y>=0 && view.y<(world.ta.FeatureMapSizeY-8)*16 && view.z>=0 && view.z<=65535);
+    wallClock=0x7C0u;assert(!AnyVisible(&world.ta));
+    world.Deliver(1,world.PositionPacket(3,7001,180,280,110));
+    ExpectMotion(world,0x7C0u,180,280,110);
+}
 void TestAllianceLossAndDpidRecycling() {
     for (int reason=0;reason<4;++reason) {
         World world;world.Handshake();world.Deliver(1,world.PositionPacket());assert(AnyVisible(&world.ta));
@@ -289,7 +405,7 @@ void TestMenuRestartAndOldSessionRejection() {
 void TestSynchronousSendReentryAndRevocation() {
     World world;
     onSend=[&](const Sent& event) {
-        // If HAPI_SendBuf is called under g_mutex, this immediate callback hangs.
+        // If transport Send is called under g_mutex, this immediate callback hangs.
         AlliedCursors::Snapshot(&world.ta);
         if(event.packet.kind==Hello) {
             auto hello=Make(ChatHijackId::AlliedCursor,Hello,7001);world.Deliver(1,hello);
@@ -306,8 +422,11 @@ void TestSynchronousSendReentryAndRevocation() {
 }
 int main() {
 #if ALLIED_CURSORS_ENABLE
+    TestUnavailableTransportDoesNotArmFeature();
     TestInstallationAndLegacyPeer();TestNativePrivacyAndPeerEligibility();
     TestHandshakeRenderingSnapshotAndPacing();TestFreshnessAndBounds();
+    TestShortVisualEaseInActualSnapshot();TestVisualMotionResetsWithVisibilityAndSessions();
+    TestVisualMotionClockWrapAndMapBounds();
     TestAllianceLossAndDpidRecycling();TestMenuRestartAndOldSessionRejection();
     TestSynchronousSendReentryAndRevocation();
     std::cout << "Allied cursor production-controller tests passed\n";

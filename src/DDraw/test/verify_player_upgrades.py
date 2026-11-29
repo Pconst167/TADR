@@ -8,7 +8,7 @@ MARKERS = (
     b'[MexUpgrade] build=optional-cursors-v10',
     b'[BuildRectangle] row-alt-v6',
     b'[QueuePrepend] build=ctrl-shift-v4',
-    b'[AlliedCursors] build=light-v1',
+    b'[AlliedCursors] build=light-v2-smooth',
     b'[UnitStatsPanel] build=bottom-bar-v2',
     b'[LabBuildCycles] build=native-cycle-v3',
 )

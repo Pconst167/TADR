@@ -1,0 +1,86 @@
+name: Test allied cursor performance
+on:
+  push:
+    branches: ['feature/allied-cursor-performance-test']
+permissions:
+  contents: read
+jobs:
+  behavior:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [configuration, presentation]
+    env:
+      ASAN_OPTIONS: detect_leaks=0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run production adapters and portable calculations
+        shell: bash
+        run: |
+          set -e
+          case '${{ matrix.suite }}' in
+            configuration)
+              python3 src/DDraw/test/player_upgrades_config_test.py
+              python3 src/DDraw/tools/config_table.py --markdown
+              ;;
+            presentation)
+              g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g src/DDraw/test/unit_stats_core_test.cpp -o /tmp/stats-core
+              /tmp/stats-core
+              python3 src/DDraw/test/unit_stats_data_test.py
+              python3 src/DDraw/test/unit_stats_panel_test.py
+              g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g src/DDraw/test/allied_cursor_protocol_test.cpp -o /tmp/cursor-protocol
+              /tmp/cursor-protocol
+              g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g src/DDraw/test/allied_cursor_geometry_test.cpp -o /tmp/cursor-geometry
+              /tmp/cursor-geometry
+              g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g src/DDraw/test/allied_cursor_motion_test.cpp -o /tmp/cursor-motion
+              /tmp/cursor-motion
+              g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Wno-error=unused-parameter -Wno-error=sizeof-pointer-memaccess src/DDraw/test/allied_cursor_transport_wire_test.cpp src/DDraw/TPacket.cpp -o /tmp/cursor-transport-wire
+              /tmp/cursor-transport-wire
+              python3 src/DDraw/test/allied_cursor_transport_test.py
+              python3 src/DDraw/test/allied_cursor_controller_test.py
+              python3 src/DDraw/test/allied_cursor_draw_test.py
+              python3 src/DDraw/test/allied_cursor_render_pass_test.py
+              ;;
+          esac
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: escalation, mod: ESCALATION, mask: 127}
+          - {name: prota, mod: PROTA, mask: 0}
+          - {name: cursors-only, mod: ESCALATION, mask: 16}
+          - {name: cursors-off, mod: ESCALATION, mask: 111}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Compile explicit mod header selection
+        shell: pwsh
+        run: |
+          if ('${{ matrix.mod }}' -eq 'ESCALATION') {
+            python src/DDraw/test/player_upgrades_config_test.py --prepare-escalation-mask ${{ matrix.mask }}
+            if ($LASTEXITCODE -ne 0) { throw 'CI header preparation failed' }
+          }
+          msbuild src/DDraw/ddraw.vcxproj /p:Configuration=ReleasePublic /p:Platform=Win32 /p:TDRAW_CONFIG=TDRAW_CONFIG_${{ matrix.mod }}
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Verify every upgrade and Windows 7 imports
+        shell: pwsh
+        run: |
+          python src/DDraw/test/verify_player_upgrades.py src/DDraw/Public/tdraw.dll --mask ${{ matrix.mask }}
+          if ($LASTEXITCODE -ne 0) { throw 'Feature selection mismatch' }
+          python src/DDraw/tools/check_win7_imports.py src/DDraw/Public/tdraw.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 7 imports failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cursor-performance-${{ matrix.name }}
+          path: |
+            src/DDraw/Public/tdraw.dll
+            src/DDraw/Public/tdraw.map

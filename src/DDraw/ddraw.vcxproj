@@ -458,6 +458,7 @@ if NOT "$(LocalDebuggerWorkingDirectory)" == "$(ProjectDir)" if exist "$(LocalDe
     <ClCompile Include="MexUpgrade.cpp" />
     <ClCompile Include="PrependOrders.cpp" />
     <ClCompile Include="AlliedCursors.cpp" />
+    <ClCompile Include="AlliedCursorTransport.cpp" />
     <ClCompile Include="AlliedCursorDraw.cpp" />
     <ClCompile Include="UnitStatsData.cpp" />
     <ClCompile Include="UnitStatsPanel.cpp" />
@@ -607,6 +608,8 @@ if NOT "$(LocalDebuggerWorkingDirectory)" == "$(ProjectDir)" if exist "$(LocalDe
     <ClInclude Include="AlliedCursors.h" />
     <ClInclude Include="AlliedCursorProtocol.h" />
     <ClInclude Include="AlliedCursorGeometry.h" />
+    <ClInclude Include="AlliedCursorMotion.h" />
+    <ClInclude Include="AlliedCursorTransport.h" />
     <ClInclude Include="AlliedCursorDraw.h" />
     <ClInclude Include="UnitStatsCore.h" />
     <ClInclude Include="UnitStatsData.h" />

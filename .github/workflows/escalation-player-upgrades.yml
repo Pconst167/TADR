@@ -54,8 +54,14 @@ jobs:
               /tmp/cursor-protocol
               g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g src/DDraw/test/allied_cursor_geometry_test.cpp -o /tmp/cursor-geometry
               /tmp/cursor-geometry
+              g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g src/DDraw/test/allied_cursor_motion_test.cpp -o /tmp/cursor-motion
+              /tmp/cursor-motion
+              g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Wno-error=unused-parameter -Wno-error=sizeof-pointer-memaccess src/DDraw/test/allied_cursor_transport_wire_test.cpp src/DDraw/TPacket.cpp -o /tmp/cursor-transport-wire
+              /tmp/cursor-transport-wire
+              python3 src/DDraw/test/allied_cursor_transport_test.py
               python3 src/DDraw/test/allied_cursor_controller_test.py
               python3 src/DDraw/test/allied_cursor_draw_test.py
+              python3 src/DDraw/test/allied_cursor_render_pass_test.py
               ;;
           esac
   windows:

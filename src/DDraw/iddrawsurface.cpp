@@ -481,6 +481,7 @@ HRESULT __stdcall IDDrawSurface::Lock(LPRECT arg1, LPDDSURFACEDESC arg2, DWORD a
 	else
 		SurfaceMemory = NULL;
 
+	LockedPixelBitCount = result == DD_OK ? arg2->ddpfPixelFormat.dwRGBBitCount : 0;
 	lPitch = arg2->lPitch;
 	dwHeight= arg2->dwHeight;
 	dwWidth= arg2->dwWidth;
@@ -710,6 +711,11 @@ HRESULT __stdcall IDDrawSurface::Unlock(LPVOID arg1)
                     Position_Dword point = {};
                     const bool valid = AlliedCursorDraw::Sample(ta, point);
                     AlliedCursors::UpdateLocal(&point, valid);
+                    // TA already owns the backbuffer lock here. The megamap
+                    // draws on its own later composition pass instead.
+                    if (LockedPixelBitCount == 8 && ta && DataShare && DataShare->TAProgress == TAInGame)
+                        AlliedCursorDraw::Draw(static_cast<char*>(SurfaceMemory), dwWidth, dwHeight, lPitch,
+                            *ta, AlliedCursors::Snapshot(ta), AlliedCursorDraw::Pass::Battlefield);
                 }
 #endif
 
@@ -756,29 +762,6 @@ HRESULT __stdcall IDDrawSurface::Unlock(LPVOID arg1)
 
 #endif
 
-#if ALLIED_CURSORS_ENABLE
-            {
-                // The megamap replaces the game-area pixels in Blit above.
-                // Draw onto its final surface, before dialogs and the local pointer.
-                PROFILE_SCOPE("Unlock.AlliedCursorDraw");
-                TAdynmemStruct* ta = *TAmainStruct_PtrPtr;
-                if (ta && DataShare && DataShare->TAProgress == TAInGame)
-                {
-                    DDSURFACEDESC surface;
-                    DDRAW_INIT_STRUCT(surface);
-                    if (lpBack->Lock(NULL, &surface, DDLOCK_SURFACEMEMORYPTR | DDLOCK_WAIT, NULL) == DD_OK)
-                    {
-                        // DDLOCK_WAIT can yield across a game/menu transition.
-                        ta = *TAmainStruct_PtrPtr;
-                        if (surface.ddpfPixelFormat.dwRGBBitCount == 8 && ta && DataShare
-                            && DataShare->TAProgress == TAInGame)
-                            AlliedCursorDraw::Draw(static_cast<char*>(surface.lpSurface), surface.dwWidth,
-                                surface.dwHeight, surface.lPitch, *ta, AlliedCursors::Snapshot(ta));
-                        lpBack->Unlock(NULL);
-                    }
-                }
-            }
-#endif
 
 			{ PROFILE_SCOPE("Unlock.SetClipScreen"); lpDDClipper->SetClipList(ScreenRegion,0); }
 			if (GameingState_P && ResourceBarsGameState(GameingState_P->State))
@@ -884,6 +867,11 @@ HRESULT __stdcall IDDrawSurface::Unlock(LPVOID arg1)
                     Position_Dword point = {};
                     const bool valid = AlliedCursorDraw::Sample(ta, point);
                     AlliedCursors::UpdateLocal(&point, valid);
+                    // TA already owns the backbuffer lock here. The megamap
+                    // draws on its own later composition pass instead.
+                    if (LockedPixelBitCount == 8 && ta && DataShare && DataShare->TAProgress == TAInGame)
+                        AlliedCursorDraw::Draw(static_cast<char*>(SurfaceMemory), dwWidth, dwHeight, lPitch,
+                            *ta, AlliedCursors::Snapshot(ta), AlliedCursorDraw::Pass::Battlefield);
                 }
 #endif
 
@@ -931,29 +919,6 @@ HRESULT __stdcall IDDrawSurface::Unlock(LPVOID arg1)
 			}
 #endif
 
-#if ALLIED_CURSORS_ENABLE
-            {
-                // The megamap replaces the game-area pixels in Blit above.
-                // Draw onto its final surface, before dialogs and the local pointer.
-                PROFILE_SCOPE("Unlock.AlliedCursorDraw");
-                TAdynmemStruct* ta = *TAmainStruct_PtrPtr;
-                if (ta && DataShare && DataShare->TAProgress == TAInGame)
-                {
-                    DDSURFACEDESC surface;
-                    DDRAW_INIT_STRUCT(surface);
-                    if (lpBack->Lock(NULL, &surface, DDLOCK_SURFACEMEMORYPTR | DDLOCK_WAIT, NULL) == DD_OK)
-                    {
-                        // DDLOCK_WAIT can yield across a game/menu transition.
-                        ta = *TAmainStruct_PtrPtr;
-                        if (surface.ddpfPixelFormat.dwRGBBitCount == 8 && ta && DataShare
-                            && DataShare->TAProgress == TAInGame)
-                            AlliedCursorDraw::Draw(static_cast<char*>(surface.lpSurface), surface.dwWidth,
-                                surface.dwHeight, surface.lPitch, *ta, AlliedCursors::Snapshot(ta));
-                        lpBack->Unlock(NULL);
-                    }
-                }
-            }
-#endif
 
 			{ PROFILE_SCOPE("Unlock.SetClipScreen"); lpDDClipper->SetClipList(ScreenRegion,0); }
 
