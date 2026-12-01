@@ -45,7 +45,7 @@ jobs:
       - name: Check shortcut, previous upgrades, and Windows 7 imports
         shell: pwsh
         run: |
-          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert (b'[ShootAllHotkey] build=f10-v1' in b)==bool(${{ matrix.hotkey }})"
+          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert (b'[ShootAllHotkey] build=alt-p-v2' in b)==bool(${{ matrix.hotkey }})"
           if ($LASTEXITCODE -ne 0) { throw 'Shortcut feature mismatch' }
           python src/DDraw/test/verify_player_upgrades.py src/DDraw/Public/tdraw.dll --mask ${{ matrix.mask }}
           if ($LASTEXITCODE -ne 0) { throw 'Previous feature selection mismatch' }

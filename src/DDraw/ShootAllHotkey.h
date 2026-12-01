@@ -14,16 +14,16 @@ namespace ShootAllHotkey
         inline int ConfiguredKey()
         {
             static const int key = []() {
-                const int configured = MyConfig ? MyConfig->GetIniInt("ShootAllKey", VK_F10) : VK_F10;
-                IDDrawSurface::OutptTxt("[ShootAllHotkey] build=f10-v1");
+                const int configured = MyConfig ? MyConfig->GetIniInt("ShootAllKey", 'P') : 'P';
+                IDDrawSurface::OutptTxt("[ShootAllHotkey] build=alt-p-v2");
                 // Zero disables the binding. Mouse buttons and modifier keys
-                // are not suitable single-key commands.
+                // are not suitable Alt-key commands.
                 if (configured == 0) return 0;
                 if (configured < VK_BACK || configured > 0xFE
                     || configured == VK_SHIFT || configured == VK_CONTROL
                     || configured == VK_MENU || configured == VK_CAPITAL
                     || (configured >= VK_LWIN && configured <= VK_SLEEP)
-                    || (configured >= VK_LSHIFT && configured <= VK_RMENU)) return int(VK_F10);
+                    || (configured >= VK_LSHIFT && configured <= VK_RMENU)) return int('P');
                 return configured;
             }();
             return key;
@@ -71,29 +71,33 @@ namespace ShootAllHotkey
             Detail::OwnedScan() = 0;
             return false;
         }
+        // TranslateMessage may queue the character behind an already queued
+        // key-up. Retain its scan code through release, until another press.
+        if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && !Detail::OwnedKey())
+            Detail::OwnedScan() = 0;
+        if ((message == WM_CHAR || message == WM_SYSCHAR) && Detail::OwnedScan()
+            && ((static_cast<unsigned long>(flags) >> 16) & 0x1FFu) == Detail::OwnedScan()) return true;
         if (!Detail::OwnedKey()) return false;
         if ((message == WM_KEYUP || message == WM_SYSKEYUP) && key == Detail::OwnedKey())
         {
             Detail::OwnedKey() = 0;
-            Detail::OwnedScan() = 0;
             return true;
         }
         if ((message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && key == Detail::OwnedKey()) return true;
-        if ((message == WM_CHAR || message == WM_SYSCHAR) && Detail::OwnedScan()
-            && ((static_cast<unsigned long>(flags) >> 16) & 0x1FFu) == Detail::OwnedScan()) return true;
 #endif
         return false;
     }
 
     // Called after the normal dialog/whiteboard handlers. A held key toggles
-    // exactly once; modified keys and repeats inherited after focus changes do
-    // not become new presses.
+    // exactly once. Plain keys, Ctrl/Shift variants and repeats inherited after
+    // focus changes do not become new presses.
     inline bool Message(HWND window, UINT message, WPARAM key, LPARAM flags)
     {
 #if SHOOTALL_HOTKEY_ENABLE
-        if (message != WM_KEYDOWN || key != static_cast<WPARAM>(Detail::ConfiguredKey()) || !key) return false;
+        if ((message != WM_KEYDOWN && message != WM_SYSKEYDOWN)
+            || key != static_cast<WPARAM>(Detail::ConfiguredKey()) || !key) return false;
         if ((flags & (1L << 30)) || (GetAsyncKeyState(VK_CONTROL) & 0x8000)
-            || (GetAsyncKeyState(VK_SHIFT) & 0x8000) || (GetAsyncKeyState(VK_MENU) & 0x8000)) return false;
+            || (GetAsyncKeyState(VK_SHIFT) & 0x8000) || !(GetAsyncKeyState(VK_MENU) & 0x8000)) return false;
         __try
         {
             TAdynmemStruct* ta = TAmainStruct_PtrPtr ? *TAmainStruct_PtrPtr : nullptr;

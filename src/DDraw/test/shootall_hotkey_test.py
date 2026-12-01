@@ -38,12 +38,12 @@ struct Local {bool CompatibleVersion=true;void* Dialog=nullptr;void* Whiteboard=
 struct Dialog {bool shown=false;bool IsShow(RECT*){return shown;}};
 struct VoteDialog {bool shown=false;bool IsVisible(){return shown;}};
 struct AlliesWhiteboard {bool input=false;bool IsInputActive(){return input;}};
-struct Config {int key=VK_F10;int GetIniInt(const char* name,int def){assert(std::strcmp(name,"ShootAllKey")==0);assert(def==VK_F10);return key;}};
+struct Config {int key='P';int GetIniInt(const char* name,int def){assert(std::strcmp(name,"ShootAllKey")==0);assert(def=='P');return key;}};
 Shared shared;Shared* DataShare=&shared;Local local;Local* LocalShare=&local;
 Info info;TAdynmemStruct ta;TAdynmemStruct* current=&ta;TAdynmemStruct** TAmainStruct_PtrPtr=&current;
 Config config;Config* MyConfig=&config;VoteDialog vote;VoteDialog* g_VoteDialog=nullptr;
 HWND window=reinterpret_cast<HWND>(1),foreground=window;
-bool control=false,shift=false,alt=false;
+bool control=false,shift=false,alt=true;
 HWND GetForegroundWindow(){return foreground;}
 short GetAsyncKeyState(int key){return (key==VK_CONTROL?control:key==VK_SHIFT?shift:alt)?short(0x8000):0;}
 std::vector<std::string> logs,notices;
@@ -59,14 +59,14 @@ void NewChatText(char* text,char channel,short zero,char player){
 
 // PRODUCTION
 
-constexpr LPARAM scan=0x44L<<16;
-bool down(int key=VK_F10,LPARAM flags=scan){return ShootAllHotkey::Message(window,WM_KEYDOWN,key,flags);}
-void release(int key=VK_F10){assert(ShootAllHotkey::OwnedMessage(WM_KEYUP,key,scan));}
+constexpr LPARAM scan=0x19L<<16;
+bool down(int key='P',LPARAM flags=scan){return ShootAllHotkey::Message(window,WM_KEYDOWN,key,flags);}
+void release(int key='P',UINT message=WM_KEYUP){assert(ShootAllHotkey::OwnedMessage(message,key,scan));}
 int main(int argc,char** argv){
     ta.Players[0].PlayerInfo=&info;
     if(argc>1)config.key=std::atoi(argv[1]);
 #if !SHOOTALL_HOTKEY_ENABLE
-    assert(!down());assert(!ShootAllHotkey::OwnedMessage(WM_KEYUP,VK_F10,scan));
+    assert(!down());assert(!ShootAllHotkey::OwnedMessage(WM_KEYUP,'P',scan));
     assert(commands==0&&logs.empty()&&notices.empty());
 #else
     if(config.key==0){assert(!down());assert(commands==0);return 0;}
@@ -76,16 +76,27 @@ int main(int argc,char** argv){
     // The window prepass consumes repeats, characters and release even if a
     // modifier changes or a modal takes over after the accepted press.
     shift=true;
-    assert(ShootAllHotkey::OwnedMessage(WM_KEYDOWN,VK_F10,scan|(1L<<30)));
-    assert(ShootAllHotkey::OwnedMessage(WM_SYSKEYDOWN,VK_F10,scan));
+    assert(ShootAllHotkey::OwnedMessage(WM_KEYDOWN,'P',scan|(1L<<30)));
+    assert(ShootAllHotkey::OwnedMessage(WM_SYSKEYDOWN,'P',scan));
+    assert(!ShootAllHotkey::OwnedMessage(WM_KEYDOWN,'G',0x22L<<16));
+    assert(ShootAllHotkey::OwnedMessage(WM_SYSCHAR,'p',scan)); // P remains owned while another key is pressed.
     assert(ShootAllHotkey::OwnedMessage(WM_CHAR,'x',scan));
     assert(!ShootAllHotkey::OwnedMessage(WM_CHAR,'y',0x20L<<16));
-    release();shift=false;assert(commands==1);
-    assert(down());release();assert(commands==2&&ta.SoftwareDebugMode==0x31);
+    alt=false;release();shift=false;assert(commands==1);
+    assert(ShootAllHotkey::OwnedMessage(WM_SYSCHAR,'p',scan)); // queued after release
+    assert(!ShootAllHotkey::OwnedMessage(WM_KEYDOWN,'P',scan));
+    assert(!ShootAllHotkey::OwnedMessage(WM_CHAR,'p',scan)); // new plain P is untouched
+    assert(!down()); // Plain P remains the native Patrol command.
+    assert(!down(VK_F10)); // F10 remains the mod debug overlay.
+    alt=true;
+    assert(!down(VK_F10));
+    assert(ShootAllHotkey::Message(window,WM_SYSKEYDOWN,'P',scan));
+    assert(ShootAllHotkey::OwnedMessage(WM_SYSCHAR,'p',scan));
+    release('P',WM_SYSKEYUP);assert(commands==2&&ta.SoftwareDebugMode==0x31);
     assert(notices.back()=="ShootAll: OFF");
-    for(bool* modifier:{&control,&shift,&alt}){*modifier=true;assert(!down());*modifier=false;}
-    assert(!ShootAllHotkey::Message(window,WM_SYSKEYDOWN,VK_F10,scan));
-    assert(!down(VK_F10,scan|(1L<<30)));assert(commands==2);
+    for(bool* modifier:{&control,&shift}){*modifier=true;assert(!down());*modifier=false;}
+    alt=false;assert(!ShootAllHotkey::Message(window,WM_SYSKEYDOWN,'P',scan));alt=true;
+    assert(!down('P',scan|(1L<<30)));assert(commands==2);
     shared.PlayingDemo=true;assert(!down());shared.PlayingDemo=false;
     shared.ehaOff=1;assert(!down());shared.ehaOff=0;
     shared.TAProgress=0;assert(!down());shared.TAProgress=TAInGame;
@@ -111,10 +122,10 @@ int main(int argc,char** argv){
     ta.SoftwareDebugMode=0x431;assert(down());release();assert(notices.back()=="ShootAll: OFF");
     for(UINT reset:{WM_KILLFOCUS,WM_CANCELMODE,WM_ACTIVATEAPP}){
         assert(down());assert(!ShootAllHotkey::OwnedMessage(reset,0,0));
-        assert(!ShootAllHotkey::OwnedMessage(WM_KEYUP,VK_F10,scan));
-        assert(!down(VK_F10,scan|(1L<<30)));
+        assert(!ShootAllHotkey::OwnedMessage(WM_KEYUP,'P',scan));
+        assert(!down('P',scan|(1L<<30)));
     }
-    assert(logs.size()==1&&logs[0]=="[ShootAllHotkey] build=f10-v1");
+    assert(logs.size()==1&&logs[0]=="[ShootAllHotkey] build=alt-p-v2");
 #endif
     std::cout<<"Production shootall hotkey checks passed\n";
 }
