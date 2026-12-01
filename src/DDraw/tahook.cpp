@@ -123,9 +123,7 @@ int __stdcall SuppressShowReclaimCursorProc(PInlineX86StackBuffer X86StrackBuffe
 		return X86STRACKBUFFERCHANGE;
 	}
 	else {
-		// Continue through the native cursor-update call. TABugFix.cpp can wrap
-		// this same 0x4992cd call with DispatchUpgradeCursor, so its
-		// upgrade cursor also runs after this wreck-snap redirect.
+		// Continue through the native cursor-update call after wreck snapping.
 		X86StrackBuffer->rtnAddr_Pvoid = (LPVOID)0x4992cd;
 		return X86STRACKBUFFERCHANGE;
 	}

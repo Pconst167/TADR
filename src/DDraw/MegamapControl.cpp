@@ -631,6 +631,9 @@ bool MegaMapControl::CursorGroundPoint(Position_Dword* point, int x, int y)
         && point->Y < (TAmainStruct_Ptr->FeatureMapSizeY-8)*16;
 }
 
+#endif
+
+#if ALLIED_CURSORS_ENABLE || MEX_UPGRADE_ENABLE
 bool MegaMapControl::CursorScreenPoint(POINT* screen, RECT* clip, const Position_Dword& point)
 {
     if (!screen || !clip || !TAmainStruct_Ptr || !IsBliting()) return false;

@@ -15,8 +15,15 @@
 #include "SmallMapViewport.h"
 #if MEX_UPGRADE_ENABLE
 #include "MexUpgrade.h"
+#if USEMEGAMAP
+#include "GUIExpand.h"
+#include "fullscreenminimap.h"
+#include "MegamapControl.h"
+#endif
 #endif
 
+#include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <climits>
 #include <cstdint>
@@ -225,9 +232,9 @@ void CBuildGhost::RegisterUnitDefKeys()
 // upstream of this address.
 static const unsigned int kBuildRectHookAddr = 0x469f30;
 
-// Latched by the constructor from NanoframePreview. When true nothing in this
-// file touches the per-frame path: the hook proc below never calls into the
-// renderer, so the ghost costs exactly one already-resolved bool per frame.
+// Latched by the constructor from NanoframePreview. When true, the normal
+// model renderer is skipped. Mex upgrades may still draw their footprint
+// without constructing or rendering a model.
 //
 // NOTE: the hook itself is still installed, because BuildRectAfterHookProc
 // also drives CTAHook::DrawBuildOverlays() — line-build rows, allied queued
@@ -241,6 +248,8 @@ static int __stdcall BuildRectAfterHookProc(PInlineX86StackBuffer registers)
 #if MEX_UPGRADE_ENABLE
     // DrawGameScreen's clipped OFFSCREEN local, also used by its Shift queue pass.
     MexUpgrade::DrawFeedback(GetTA(), reinterpret_cast<OFFSCREEN*>(registers->Esp + 0x34));
+    CBuildGhost::GetInstance()->RenderMexUpgradePreview(
+        reinterpret_cast<OFFSCREEN*>(registers->Esp + 0x34));
 #else
     (void)registers;
 #endif
@@ -1321,3 +1330,192 @@ void CBuildGhost::RenderGhostAtCurrentBuildSpot(bool showNag)
 
     kFn_UnlockAttackedSurface(&off);
 }
+
+// Mex upgrade hover preview. Unlike the stock build cursor this takes its
+// placement from a read-only plan and never borrows TA's build-mode fields.
+#if MEX_UPGRADE_ENABLE
+namespace
+{
+    bool MexPreviewClip(const OFFSCREEN* surface, RECT& clip)
+    {
+        if (!surface || !surface->lpSurface || surface->Width <= 0 || surface->Height <= 0
+            || surface->Width > 32768 || surface->Height > 32768
+            || surface->lPitch < surface->Width || surface->lPitch > 0x1000000) return false;
+        clip = surface->ScreenRect;
+        clip.left = (std::max)(0L, clip.left);
+        clip.top = (std::max)(0L, clip.top);
+        clip.right = (std::min)(static_cast<long>(surface->Width - 1), clip.right);
+        clip.bottom = (std::min)(static_cast<long>(surface->Height - 1), clip.bottom);
+        return clip.left <= clip.right && clip.top <= clip.bottom;
+    }
+
+    void MexPreviewFootprint(OFFSCREEN* surface, const RECT& clip,
+        int left, int top, int right, int bottom, unsigned char color)
+    {
+        auto* pixels = static_cast<unsigned char*>(surface->lpSurface);
+        const auto put = [&](int x, int y) {
+            if (x >= clip.left && x <= clip.right && y >= clip.top && y <= clip.bottom)
+                pixels[static_cast<size_t>(y) * surface->lPitch + x] = color;
+        };
+        for (int x = (std::max)(left, static_cast<int>(clip.left));
+            x <= (std::min)(right, static_cast<int>(clip.right)); ++x)
+        {
+            put(x, top); put(x, bottom);
+        }
+        for (int y = (std::max)(top, static_cast<int>(clip.top));
+            y <= (std::min)(bottom, static_cast<int>(clip.bottom)); ++y)
+        {
+            put(left, y); put(right, y);
+        }
+    }
+}
+
+void CBuildGhost::RenderMexUpgradePreview(OFFSCREEN* surface, bool megamap)
+{
+    TAdynmemStruct* ta = GetTA();
+    RECT clip = {};
+    if (!ta || !DataShare || DataShare->TAProgress != TAInGame || DataShare->PlayingDemo
+        || !MexPreviewClip(surface, clip)) return;
+    // Native modal panels are composited after the battlefield pass, but may
+    // already be present in the megamap surface. Do not paint over either.
+    const auto* gui = ta->desktopGUI.TheActive_GUIMEM;
+    if (gui && gui->per_active && gui->ControlsAry) return;
+    RECT dialogRect = {};
+    if (LocalShare && LocalShare->Dialog
+        && static_cast<Dialog*>(LocalShare->Dialog)->IsShow(&dialogRect)) return;
+
+#if USEMEGAMAP
+    auto* controller = GUIExpander && GUIExpander->myMinimap
+        ? GUIExpander->myMinimap->Controler : nullptr;
+    const bool showingMegamap = controller && controller->IsBliting();
+#else
+    const bool showingMegamap = false;
+#endif
+    if (megamap != showingMegamap) return;
+    MexUpgrade::Preview preview;
+    if (!MexUpgrade::GetPreview(ta, preview) || preview.type <= 0
+        || static_cast<unsigned>(preview.type) >= ta->UNITINFOCount || !ta->UnitDef
+        || preview.x < 0 || preview.x > 65535 || preview.y < 0 || preview.y > 65535
+        || preview.z < 0 || preview.z > 65535) return;
+    const UnitDefStruct& definition = ta->UnitDef[preview.type];
+    if (definition.FootX <= 0 || definition.FootY <= 0
+        || definition.FootX > 64 || definition.FootY > 64) return;
+
+    int cx = 0, cy = 0;
+    double scaleX = 1, scaleY = 1;
+#if USEMEGAMAP
+    if (megamap)
+    {
+        if (!controller->IsInMap() || ta->FeatureMapSizeX <= 2 || ta->FeatureMapSizeY <= 8) return;
+        Position_Dword point = {};
+        point.X = static_cast<unsigned short>(preview.x);
+        point.Y = static_cast<unsigned short>(preview.y);
+        point.Z = static_cast<unsigned short>(preview.z);
+        POINT screen = {};
+        RECT mapClip = {};
+        if (!controller->CursorScreenPoint(&screen, &mapClip, point)) return;
+        cx = screen.x; cy = screen.y;
+        scaleX = static_cast<double>(mapClip.right - mapClip.left + 1)
+            / (static_cast<double>(ta->FeatureMapSizeX - 2) * 16);
+        scaleY = static_cast<double>(mapClip.bottom - mapClip.top + 1)
+            / (static_cast<double>(ta->FeatureMapSizeY - 8) * 16);
+        clip.left = (std::max)(clip.left, mapClip.left);
+        clip.top = (std::max)(clip.top, mapClip.top);
+        clip.right = (std::min)(clip.right, mapClip.right);
+        clip.bottom = (std::min)(clip.bottom, mapClip.bottom);
+    }
+    else
+#endif
+    {
+        const RECT& game = ta->GameSreen_Rect;
+        if (ta->CurtMousePostion.x < game.left || ta->CurtMousePostion.x > game.right
+            || ta->CurtMousePostion.y < game.top || ta->CurtMousePostion.y > game.bottom) return;
+        const auto mapClip = SmallMapViewport::MapClip(
+            {static_cast<int>(game.left), static_cast<int>(game.top),
+                static_cast<int>(game.right + 1), static_cast<int>(game.bottom + 1)},
+            ta->EyeBallMapXPos, ta->EyeBallMapYPos, ta->MapSizeX, ta->MapSizeY);
+        clip.left = (std::max)(clip.left, static_cast<long>(mapClip.left));
+        clip.top = (std::max)(clip.top, static_cast<long>(mapClip.top));
+        clip.right = (std::min)(clip.right, static_cast<long>(mapClip.right - 1));
+        clip.bottom = (std::min)(clip.bottom, static_cast<long>(mapClip.bottom - 1));
+        cx = preview.x - ta->EyeBallMapXPos + game.left;
+        cy = preview.y - ta->EyeBallMapYPos + game.top - preview.z / 2;
+    }
+    if (clip.left > clip.right || clip.top > clip.bottom || scaleX <= 0 || scaleY <= 0
+        || !std::isfinite(scaleX) || !std::isfinite(scaleY)) return;
+    const int halfX = (std::max)(1, static_cast<int>(std::lround(definition.FootX * 8 * scaleX)));
+    const int halfY = (std::max)(1, static_cast<int>(std::lround(definition.FootY * 8 * scaleY)));
+    const int footprintLeft = cx - halfX, footprintTop = cy - halfY;
+    const int footprintRight = cx + halfX, footprintBottom = cy + halfY;
+
+    const BuildGhostPreviewStyle style = GetBuildGhostPreviewStyle();
+    const NanoframeSprite3D* sprite = style == BuildGhostPreviewStyle::Disabled
+        ? nullptr : GetNanoframeSprite3D(static_cast<unsigned>(preview.type), 0);
+    if (sprite && sprite->frame.Width && sprite->frame.Height)
+    {
+        const size_t width = sprite->frame.Width, height = sprite->frame.Height;
+        const size_t count = width * height;
+        const double scaledWidth = std::ceil(width * scaleX), scaledHeight = std::ceil(height * scaleY);
+        if (width <= 4096 && height <= 4096 && sprite->pixels.size() >= count
+            && sprite->edgePixels.size() >= count && sprite->zCoord.size() >= count
+            && scaledWidth > 0 && scaledWidth <= 65536 && scaledHeight > 0 && scaledHeight <= 65536)
+        {
+            const int destinationWidth = static_cast<int>(scaledWidth);
+            const int destinationHeight = static_cast<int>(scaledHeight);
+            const int left = cx - static_cast<int>(std::lround(sprite->frame.HotspotX * scaleX));
+            const int top = cy - static_cast<int>(std::lround(sprite->frame.HotspotY * scaleY));
+            const int firstX = (std::max)(left, static_cast<int>(clip.left));
+            const int firstY = (std::max)(top, static_cast<int>(clip.top));
+            const int lastX = (std::min)(left + destinationWidth - 1, static_cast<int>(clip.right));
+            const int lastY = (std::min)(top + destinationHeight - 1, static_cast<int>(clip.bottom));
+            const unsigned tick = static_cast<unsigned>(ta->GameTime);
+            const unsigned phase = tick % 30;
+            const unsigned sweepByte = 1 + phase * 254 / 14;
+            const unsigned shimmer = ((tick + 23) % 30) * 32 / 30 + 16;
+            unsigned char playerColor = 0xFF;
+            const int player = ta->LocalHumanPlayer_PlayerID;
+            if (player >= 0 && player < 10 && ta->Players[player].PlayerInfo)
+            {
+                const unsigned char color = ta->Players[player].PlayerInfo->PlayerLogoColor;
+                if (color < 10) playerColor = color;
+            }
+            const auto colorAt = [&](unsigned step) {
+                step &= 31;
+                const auto ramp = static_cast<unsigned char>((step & 16) ? 0xAF - (step & 15) : 0xA0 + (step & 15));
+                return TeamColorNanolathe::MapNanoframeColor(playerColor, ramp);
+            };
+            const unsigned char fill = preview.valid ? colorAt(shimmer) : 211;
+            const unsigned char edge = preview.valid ? colorAt(shimmer + 16) : 214;
+            const unsigned char sweep = preview.valid
+                ? (TeamColorNanolathe::IsEnabled() ? TeamColorNanolathe::MapNanoframeColor(playerColor, 0xA0) : 250)
+                : 214;
+            auto* pixels = static_cast<unsigned char*>(surface->lpSurface);
+            for (int y = firstY; y <= lastY; ++y)
+            {
+                const size_t sourceY = static_cast<size_t>(y - top) * height / destinationHeight;
+                for (int x = firstX; x <= lastX; ++x)
+                {
+                    const size_t sourceX = static_cast<size_t>(x - left) * width / destinationWidth;
+                    const size_t index = sourceY * width + sourceX;
+                    const int z = sprite->zCoord[index];
+                    const bool inSweep = phase < 15 && z > 0
+                        && std::abs(z - static_cast<int>(sweepByte)) <= 2;
+                    unsigned char color = sprite->frame.ColorKey;
+                    if (sprite->pixels[index] != sprite->frame.ColorKey)
+                    {
+                        if (inSweep) color = sweep;
+                        else if (style == BuildGhostPreviewStyle::Fill) color = fill;
+                    }
+                    if (sprite->edgePixels[index] != sprite->frame.ColorKey) color = edge;
+                    if (color != sprite->frame.ColorKey)
+                        pixels[static_cast<size_t>(y) * surface->lPitch + x] = color;
+                }
+            }
+        }
+    }
+    // Keep the true footprint visible above the model, including when the
+    // model preview is disabled or a particular unit has no preview object.
+    MexPreviewFootprint(surface, clip, footprintLeft, footprintTop,
+        footprintRight, footprintBottom, preview.valid ? 234 : 214);
+}
+#endif

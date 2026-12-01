@@ -36,6 +36,8 @@ public:
 #if ALLIED_CURSORS_ENABLE
     // Passive projection: never moves the visible pointer or issues commands.
     bool CursorGroundPoint(Position_Dword* point, int screenX, int screenY);
+#endif
+#if ALLIED_CURSORS_ENABLE || MEX_UPGRADE_ENABLE
     bool CursorScreenPoint(POINT* screen, RECT* clip, const Position_Dword& point);
 #endif
 

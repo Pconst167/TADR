@@ -7,7 +7,7 @@ only validates those values and the shared `TA_HOOK_ENABLE=1` dependency.
 | Define | Feature | Behavior when excluded |
 | --- | --- | --- |
 | `DRAWN_MOVE_FORMATIONS_ENABLE` | Alt-drag movement formations on the battlefield and megamap; Shift+Alt queues them | Original movement and selection controls |
-| `MEX_UPGRADE_ENABLE` | Extractor upgrades with Shift queue/cancel, offset placement and green-arrow/red-X cursors | Original extractor click behavior and cursors |
+| `MEX_UPGRADE_ENABLE` | Extractor upgrades with nanoframe previews, footprint clearance and Shift queue/cancel | Original extractor click behavior and cursors |
 | `GRID_BUILDING_ENABLE` | Hold the configured Autoclick Key to place grids; add Alt for arbitrary-angle rows; wheel adjusts spacing | Original row building and spacing controls |
 
 ## Mod selection
@@ -32,21 +32,35 @@ Shift+Alt appends formations; Alt alone replaces current movement orders.
 Ordinary Shift selection and queued movement retain their original controls.
 This feature does not draw temporary movement lines or arrows after an order.
 
-Click an owned extractor with a compatible constructor to reclaim it and build
-the next-tier replacement. All pages of the constructor's human build menu are
-checked, including mod archive overrides; the separate AI construction list
-does not determine eligibility. ARM/CORE mappings cover T1 extractor → Moho →
-Mantle on land and underwater. Vehicle, kbot, air, hover and naval constructors
-can upgrade when their menu contains the matching replacement.
+Hover an owned extractor with a compatible constructor to preview the new
+extractor's nanoframe and footprint. Click normally to issue the upgrade. The
+highest stronger tier in the constructor's actual human build menu is used,
+including direct T1 → T3 upgrades. ARM and CORE land/underwater families are
+supported. A gifted or captured constructor uses its own unit definition's
+faction, so a CORE constructor upgrades an ARM extractor into a CORE extractor,
+and vice versa. Vehicle, kbot, air, hover and naval constructors are eligible
+when their menus contain the replacement; the owner's faction and separate AI
+construction list do not decide what it can build.
 
-Placement keeps the original extraction cells covered and searches aligned,
-offset footprints when nearby buildings block a centered replacement.
-A green arrow indicates a legal upgrade; a red X indicates a blocked site.
-Shift adds an upgrade or removes its queued reclaim/build pair. Clicking without
-Shift replaces the previous upgrade. Existing native reclaim/build orders and
-refund rules perform the work; no unit definitions or resource amounts change.
-When queue prepending is enabled, Ctrl+Shift uses its prepend behavior instead
-of being interpreted as Shift queue/cancel.
+Placement keeps the original extraction cells covered. It prefers aligned
+footprints that avoid removing nearby buildings; if clearance is necessary,
+only locally owned, reclaimable stationary buildings may be removed. Those
+buildings are reclaimed first, then the clicked extractor, then the new one is
+built at the previewed position. Enemy/allied buildings, mobile units, invalid
+terrain, slope and water-depth failures still prevent placement. A green
+footprint means the complete plan is possible; a red footprint means it is not.
+The stock pointer is retained, without custom arrow/X icons. Nanoframe styling
+uses the existing NanoframePreview preference; disabling models still leaves
+the footprint visible.
+
+Shift adds an upgrade or removes its remaining queued clearance/reclaim/build
+group. Clicking without Shift replaces previous orders. Native reclaim/build
+orders and refund rules perform all work; no unit definitions or resource
+amounts are changed. With queue prepending enabled, Ctrl+Shift uses its prepend
+behavior instead of Shift queue/cancel.
+After loading a saved game, use Stop to cancel a restored clearance group;
+its native orders do not retain the local grouping metadata. Ordinary two-order
+upgrades and groups queued during the current match retain Shift cancellation.
 
 Hold the configured Autoclick Key and click–move–click to place a filled grid.
 Dragging and releasing the mouse also commits it. Both gestures work on the

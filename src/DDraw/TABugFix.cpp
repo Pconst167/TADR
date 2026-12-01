@@ -204,17 +204,6 @@ namespace
     }
 #endif
 
-#if MEX_UPGRADE_ENABLE
-    void __cdecl DispatchUpgradeCursor()
-    {
-        // Run the native input update first. Its cursor index still controls
-        // stock selection and commands. Only the displayed sprite is replaced.
-        reinterpret_cast<void (__cdecl*)()>(0x0041C180u)();
-        MexUpgrade::UpdateCursor(*TAmainStruct_PtrPtr);
-    }
-
-#endif
-
     struct SmallMapCall
     {
         DWORD address;
@@ -237,15 +226,6 @@ namespace
     SmallMapCall MexUpgradeRightClick = {
         0x004993ACu, {0xE8,0x4F,0xFD,0xFF,0xFF}, reinterpret_cast<void*>(&DispatchRightCommand)
     };
-#endif
-#if MEX_UPGRADE_ENABLE
-    // SuppressShowReclaimCursorProc in tahook.cpp redirects wreck-snap handling
-    // here too. Keep the CALL boundary at 0x004992CD intact so that path also
-    // runs DispatchUpgradeCursor.
-    SmallMapCall MexUpgradeCursor = {
-        0x004992CDu, {0xE8,0xAE,0x2E,0xF8,0xFF}, reinterpret_cast<void*>(&DispatchUpgradeCursor)
-    };
-
 #endif
 
     // Map-selection preview fix by TAG_Venom.
@@ -2810,9 +2790,8 @@ TABugFixing::TABugFixing ()
 #if MEX_UPGRADE_ENABLE
         if (MexUpgrade::Enabled())
         {
-            const bool cursor = right && SmallMapHooksInstalled && installCall(MexUpgradeCursor);
-            IDDrawSurface::OutptFmtTxt("[MexUpgrade] hooks left=%d right=%d cursor=%d",
-                SmallMapHooksInstalled, right, cursor);
+            IDDrawSurface::OutptFmtTxt("[MexUpgrade] hooks left=%d right=%d",
+                SmallMapHooksInstalled, right);
         }
 #endif
 #if PREPEND_ORDERS_ENABLE

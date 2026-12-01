@@ -990,7 +990,7 @@ def test_input_integration(compiler):
             '-DMEX_UPGRADE_ENABLE='+str(mex_enabled), '-DPREPEND_ORDERS_ENABLE='+str(prepend), '-'],
             input=hooks, text=True, capture_output=True, check=True).stdout
         assert ('void __fastcall DispatchRightCommand(' in output) == bool(prepend or mex_enabled)
-        assert ('void __cdecl DispatchUpgradeCursor(' in output) == bool(mex_enabled)
+        assert 'void __cdecl DispatchUpgradeCursor(' not in output
         assert ('PrependOrders::ModifierForMouse' in output) == bool(prepend)
         assert ('PrependOrders::SetInputHooksReady(SmallMapHooksInstalled && right);' in output) == bool(prepend)
         if prepend:

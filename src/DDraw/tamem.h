@@ -993,6 +993,7 @@ struct UnitDefStruct {
 
 // Carving CRC_FBI/CRC_all/CRC_weapons out of the old data5[0xA2] blob must not
 // shift anything after it. Pin the boundaries.
+static_assert(offsetof(UnitDefStruct, Side)        == 0x0A0, "UnitDefStruct::Side moved");
 static_assert(offsetof(UnitDefStruct, CRC_FBI)     == 0x13E, "UnitDefStruct::CRC_FBI moved");
 static_assert(offsetof(UnitDefStruct, CRC_all)     == 0x142, "UnitDefStruct::CRC_all moved");
 static_assert(offsetof(UnitDefStruct, CRC_weapons) == 0x146, "UnitDefStruct::CRC_weapons moved");

@@ -13,6 +13,9 @@
 #include "ShareUnitSettings.h"
 #include "Profiler.h"
 #include "config.h"
+#if MEX_UPGRADE_ENABLE
+#include "MexUpgrade.h"
+#endif
 #if PREPEND_ORDERS_ENABLE
 #include "PrependOrders.h"
 #endif
@@ -1459,6 +1462,9 @@ static int __stdcall FreeGameData_Entry_Proc(PInlineX86StackBuffer)
         self->ClearRotation();
         self->ClearYardmapRotation();
     }
+#if MEX_UPGRADE_ENABLE
+    MexUpgrade::OnGameTeardown();
+#endif
     // Drop CBuildGhost caches that hold pointers into TA's per-game pools.
     if (CBuildGhost* g = CBuildGhost::GetInstance()) g->OnGameTeardown();
     return 0;
