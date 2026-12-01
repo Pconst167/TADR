@@ -31,6 +31,10 @@ footprint preview the replacement. The nanoframe follows the pointer on the
 normal build grid. Only the exact chosen footprint is checked and cleared, allowing partial overlap and multiple
 extractor positions around large metal patches. Only the player's own blocking
 buildings inside that footprint are reclaimed.
+Selecting an extractor from the build menu also permits placement over owned
+lower-tier extractors. Grid building and Alt rows use the same reclaim/build
+sequence for each occupied slot and ordinary construction for empty slots.
+These placements use the exact extractor type selected in the build menu.
 Your mobile units can occupy the chosen footprint and move aside through the
 normal construction behavior; they are never added to the reclaim queue.
 Construction, movement, production and queued orders use TA's native commands.

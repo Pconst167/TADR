@@ -928,7 +928,7 @@ def prepare_source():
     header = header.replace('typedef struct _Position_Dword Position_Dword;', '')
     mex = (DDRAW / 'MexUpgrade.cpp').read_text()
     control = extract(mex, 'bool UpgradeControlHeld(')
-    shifts = re.findall(r'const bool shift =.*?;', mex, re.S)
+    shifts = re.findall(r'const bool shift =.*?;', extract(mex, 'bool MexUpgrade::TryCommand('), re.S)
     assert len(shifts) == 1
     hooks = (DDRAW / 'TABugFix.cpp').read_text().lstrip('\ufeff')
     wrappers = extract(hooks, 'void __fastcall DispatchSmallMapCommand(')

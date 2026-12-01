@@ -51,6 +51,13 @@ around the same patch. While the preview overlaps an eligible owned extractor,
 it stays active when the pointer leaves that extractor's visible model; moving
 away from the extractor area restores normal controls.
 
+Alternatively, select the replacement extractor in the native build menu and
+place it over lower-tier extractors. This also works for each building in a
+grid or Alt row: occupied slots queue reclaiming the old extractors before
+building, and empty slots retain ordinary construction. The selected building
+type and exact footprint are preserved. Equal or stronger extractors prevent
+placement rather than being reclaimed for a downgrade.
+
 Only owned, reclaimable stationary buildings intersecting the chosen footprint
 are cleared. No building outside that footprint is reclaimed just because it
 originally activated the preview. Clearance runs first, then the anchor

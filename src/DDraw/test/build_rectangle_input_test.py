@@ -175,6 +175,12 @@ def main():
         env["ASAN_OPTIONS"] = env.get("ASAN_OPTIONS", "") + ":detect_leaks=0"
         subprocess.run([str(binary)], check=True, env=env)
 
+    # Keep the native prepared-build wrappers on the same CI path as the grid
+    # commit loop: each planned slot must reach either mex clearance or stock
+    # building at its own coordinate, including CTAHook's short mouse buffer.
+    from mex_upgrade_grid_io_test import main as test_mex_grid_routing
+    test_mex_grid_routing()
+
 
 if __name__ == "__main__":
     main()

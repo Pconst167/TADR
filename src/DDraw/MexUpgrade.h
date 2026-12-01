@@ -5,6 +5,8 @@ struct _MOUSEEVENT;
 struct _OFFSCREEN;
 struct UnitStruct;
 struct UnitOrdersStruct;
+struct UnitDefStruct;
+struct PlayerStruct;
 
 namespace MexUpgrade
 {
@@ -23,4 +25,7 @@ namespace MexUpgrade
     void DrawFeedback(TAdynmemStruct* ta, _OFFSCREEN* surface);
     bool IsQueuedBuild(const TAdynmemStruct* ta, const UnitStruct* constructor, const UnitOrdersStruct* preceding);
     bool TryCommand(TAdynmemStruct* ta, const _MOUSEEVENT* mouse);
+    bool ProbePreparedBuild(TAdynmemStruct* ta, UnitDefStruct* definition, unsigned packed,
+        int ignoredSlot, PlayerStruct* owner, bool& valid);
+    bool TryPreparedBuild(TAdynmemStruct* ta, unsigned keys);
 }

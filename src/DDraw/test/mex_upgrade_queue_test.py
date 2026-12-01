@@ -171,6 +171,44 @@ static void TestRestoredBuildProtectedAfterOldExtractorGone() {
     assert(MexUpgrade::IsQueuedBuild(&world.ta,&builder,nodes[2]));
     assert(QueueNodes(builder)==nodes && nativeSends==before && removedOrders==removals);
 }
+static void TestPreparedEveryPartialFailureRollsBack() {
+    for(int failure=1;failure<=4;++failure)for(bool queued:{false,true}) {
+        World world;SelectPreparedExtractor(world);PutBuilding(world,3,23,22);PutExtractor(world,5,17,17,2);
+        auto& builder=world.units[1];UnitOrdersStruct* manual=nullptr;
+        if(queued){Position_Dword position={};Append(99,0,&builder,nullptr,&position,0,0);manual=builder.UnitOrders;}
+        failSendAt=nativeSends+failure;world.ta.MouseMapPos.X=world.ta.MouseMapPos.Y=328;
+        unsigned message[3]={0,0,queued?MK_SHIFT:0};DispatchPreparedExtractorBuild(message);
+        assert(nativePreparedCommands==0 && builder.UnitOrders==manual && (!manual || !manual->NextOrder));
+        assert(upgradeBatches.empty());
+    }
+}
+static void TestPreparedExactCancellationAndOldGone() {
+    World world;SelectPreparedExtractor(world);auto& builder=world.units[1];
+    PutExtractor(world,5,26,18);
+    world.ta.MouseMapPos.X=world.ta.MouseMapPos.Y=328;
+    unsigned message[3]={0,0,MK_SHIFT};DispatchPreparedExtractorBuild(message);
+    world.ta.MouseMapPos.X=440;world.ta.MouseMapPos.Y=328;DispatchPreparedExtractorBuild(message);
+    auto orders=QueueNodes(builder);assert(orders.size()==4);
+    auto* firstReclaim=orders[0];auto* secondReclaim=orders[2];auto* secondBuild=orders[3];
+    Remove(&builder,firstReclaim);world.old().UnitID=0;world.old().UnitSelected=0;
+    for(auto& tile:world.map)if(tile.occupyingUnitNumber==2)tile.occupyingUnitNumber=0;
+    world.ta.MouseMapPos.X=world.ta.MouseMapPos.Y=328;
+    const int sends=nativeSends;DispatchPreparedExtractorBuild(message);
+    orders=QueueNodes(builder);
+    assert(nativeSends==sends && nativePreparedCommands==0);
+    assert(orders.size()==2 && orders[0]==secondReclaim && orders[1]==secondBuild);
+}
+static void TestPreparedUrgentDuplicateKeepsPreviousQueue() {
+#if PREPEND_ORDERS_ENABLE
+    World world;SelectPreparedExtractor(world);auto& builder=world.units[1];
+    Position_Dword position={};position.X=position.Y=328;
+    Append(12,0,&builder,nullptr,&position,4,0);auto* manual=builder.UnitOrders;
+    const int sends=nativeSends;world.ta.MouseMapPos.X=world.ta.MouseMapPos.Y=328;
+    unsigned message[3]={0,0,MK_SHIFT|MK_CONTROL};DispatchPreparedExtractorBuild(message);
+    assert(!mockPrepending && nativePreparedCommands==0 && nativeSends==sends);
+    assert(builder.UnitOrders==manual && !manual->NextOrder);
+#endif
+}
 static void TestFocusedClearanceQueues() {
     TestClearanceBatchOrderAndCancellation();
     TestManualAndSharedBlockerOrdersAreIndependent();
@@ -181,6 +219,9 @@ static void TestFocusedClearanceQueues() {
     TestRestoredBuildProtectedAfterOldExtractorGone();
     TestNoOffFootprintReclaimCanBeQueued();
     TestShiftCancelAfterOldExtractorDisappears();
+    TestPreparedEveryPartialFailureRollsBack();
+    TestPreparedExactCancellationAndOldGone();
+    TestPreparedUrgentDuplicateKeepsPreviousQueue();
     std::cout<<"Clearance batches: ordering, shared/manual nodes, rollback and lifecycle passed\n";
 }
 '''
@@ -196,7 +237,12 @@ static bool mockPrepending=false;
 namespace PrependOrders {
 bool Active(){return mockPrepending;}
 bool ModifierDown(){return false;}
-bool ModifierForMouse(unsigned){return false;}
+bool ModifierForMouse(unsigned keys){return (keys&(MK_SHIFT|MK_CONTROL))==(MK_SHIFT|MK_CONTROL);}
+struct Batch {
+    bool previous;
+    Batch(bool active,bool):previous(mockPrepending){mockPrepending=active||previous;}
+    ~Batch(){mockPrepending=previous;}
+};
 }
 """
     harness = harness.replace("// PRODUCTION_CONSTANTS_AND_TABLE", "")

@@ -204,6 +204,33 @@ namespace
     }
 #endif
 
+#if MEX_UPGRADE_ENABLE
+    int __stdcall ProbePreparedExtractorBuild(UnitDefStruct* definition, unsigned packed,
+        int ignoredSlot, PlayerStruct* owner)
+    {
+        bool valid = false;
+        if (MexUpgrade::ProbePreparedBuild(*TAmainStruct_PtrPtr, definition,
+            packed, ignoredSlot, owner, valid)) return valid ? 1 : 0;
+        return reinterpret_cast<int (__stdcall*)(UnitDefStruct*, unsigned, int, PlayerStruct*)>(
+            0x0047D2E0u)(definition, packed, ignoredSlot, owner);
+    }
+
+    void __stdcall DispatchPreparedExtractorBuild(const void* message)
+    {
+        if (!message) return;
+        // Grid/click-snap callers supply only three DWORDs. Only the keys at
+        // +8 are shared with MOUSEEVENT; its message field need not exist.
+        static_assert(offsetof(MOUSEEVENT, fwKeys) == 8, "Native build keys ABI");
+        unsigned keys = 0;
+        std::memcpy(&keys, static_cast<const BYTE*>(message) + 8, sizeof(keys));
+#if PREPEND_ORDERS_ENABLE
+        PrependOrders::Batch prependBatch(PrependOrders::ModifierForMouse(keys), true);
+#endif
+        if (MexUpgrade::TryPreparedBuild(*TAmainStruct_PtrPtr, keys)) return;
+        reinterpret_cast<void (__stdcall*)(const void*)>(0x00419670u)(message);
+    }
+#endif
+
     struct SmallMapCall
     {
         DWORD address;
@@ -225,6 +252,15 @@ namespace
 #if MEX_UPGRADE_ENABLE || PREPEND_ORDERS_ENABLE
     SmallMapCall MexUpgradeRightClick = {
         0x004993ACu, {0xE8,0x4F,0xFD,0xFF,0xFF}, reinterpret_cast<void*>(&DispatchRightCommand)
+    };
+#endif
+
+#if MEX_UPGRADE_ENABLE
+    SmallMapCall MexPreparedPreview = {
+        0x004198C6u, {0xE8,0x15,0x3A,0x06,0x00}, reinterpret_cast<void*>(&ProbePreparedExtractorBuild)
+    };
+    SmallMapCall MexPreparedCommand = {
+        0x00498F98u, {0xE8,0xD3,0x06,0xF8,0xFF}, reinterpret_cast<void*>(&DispatchPreparedExtractorBuild)
     };
 #endif
 
@@ -2790,8 +2826,22 @@ TABugFixing::TABugFixing ()
 #if MEX_UPGRADE_ENABLE
         if (MexUpgrade::Enabled())
         {
-            IDDrawSurface::OutptFmtTxt("[MexUpgrade] hooks left=%d right=%d",
-                SmallMapHooksInstalled, right);
+            // Both halves are required: never show an upgrade-valid native
+            // build preview without the matching reclaim/build dispatcher.
+            const size_t firstPreparedHook = m_hooks.size();
+            const bool prepared =
+                memcmp(reinterpret_cast<const void*>(MexPreparedPreview.address),
+                    MexPreparedPreview.expected, sizeof(MexPreparedPreview.expected)) == 0
+                && memcmp(reinterpret_cast<const void*>(MexPreparedCommand.address),
+                    MexPreparedCommand.expected, sizeof(MexPreparedCommand.expected)) == 0
+                && installCall(MexPreparedPreview) && installCall(MexPreparedCommand);
+            if (!prepared)
+            {
+                m_hooks.resize(firstPreparedHook);
+                FlushInstructionCache(GetCurrentProcess(), NULL, 0);
+            }
+            IDDrawSurface::OutptFmtTxt("[MexUpgrade] hooks left=%d right=%d prepared=%d",
+                SmallMapHooksInstalled, right, prepared);
         }
 #endif
 #if PREPEND_ORDERS_ENABLE
