@@ -1254,7 +1254,7 @@ bool MexUpgrade::Enabled()
     if (!MyConfig) return false;
     static const bool enabled = [] {
         const bool active = MyConfig->GetIniBool("MexUpgrade", TRUE) != FALSE;
-        if (active) IDDrawSurface::OutptTxt("[MexUpgrade] build=hover-placement-v15");
+        if (active) IDDrawSurface::OutptTxt("[MexUpgrade] build=hover-placement-v16");
         return active;
     }();
     return enabled;
@@ -1384,7 +1384,10 @@ bool MexUpgrade::ProbePreparedBuild(TAdynmemStruct* ta, UnitDefStruct* definitio
     int ignoredSlot, PlayerStruct* owner, bool& valid)
 {
     valid = false;
-    if (!Enabled() || checkingSite || ignoredSlot != 0) return false;
+    // ConstructionKickout changes the native build-preview argument from
+    // retail 0 to 1 to allow moving own units aside. Both are preview calls;
+    // other ignored-unit values belong to unrelated native placement checks.
+    if (!Enabled() || checkingSite || (ignoredSlot != 0 && ignoredSlot != 1)) return false;
     auto* constructor = SelectedPreparedConstructor(ta);
     if (!constructor || owner != &ta->Players[ta->LocalHumanPlayer_PlayerID]
         || definition != &ta->UnitDef[ta->BuildUnitID]) return false;

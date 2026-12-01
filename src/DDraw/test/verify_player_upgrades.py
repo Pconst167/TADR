@@ -5,7 +5,7 @@ from pathlib import Path
 
 MARKERS = (
     b'[DrawnMove] build=alt-v6',
-    b'[MexUpgrade] build=hover-placement-v15',
+    b'[MexUpgrade] build=hover-placement-v16',
     b'[BuildRectangle] row-alt-v6',
     b'[QueuePrepend] build=ctrl-shift-v4',
     b'[AlliedCursors] build=light-v2-smooth',

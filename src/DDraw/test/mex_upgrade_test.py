@@ -1476,7 +1476,7 @@ static void TestPreparedNativeBuildWrappersAndExactSelection() {
         assert(MexUpgrade::GetPreview(&world.ta,preview) && preview.valid);
         assert(mockScratch[0]==0x1234 && mockScratch[1]==0x5678 && !checkingSite);
     }
-    for(unsigned keys:{0u,MK_SHIFT}) {
+    for(int buildUnderOwnUnits:{0,1}) for(unsigned keys:{0u,MK_SHIFT}) {
         World world;SelectPreparedExtractor(world);
         rotationEnabled=true;rotationFacing=2;
         UnitOrdersStruct* manual=nullptr;
@@ -1486,7 +1486,14 @@ static void TestPreparedNativeBuildWrappersAndExactSelection() {
         }
         const auto yard=world.yard;const auto map=world.map;
         const int sends=nativeSends;
-        assert(ProbePreparedExtractorBuild(&world.defs[4],Packed(17,17),0,&world.owner())==1);
+        if(buildUnderOwnUnits==1) {
+            // ConstructionKickout patches the native PUSH immediate to one;
+            // this is the normal ESC call, rather than the retail zero flag.
+            bool valid=false;
+            assert(MexUpgrade::ProbePreparedBuild(&world.ta,&world.defs[4],Packed(17,17),1,&world.owner(),valid) && valid);
+            assert(mockScratch[0]==77 && mockScratch[1]==0xABCDE);
+        }
+        assert(ProbePreparedExtractorBuild(&world.defs[4],Packed(17,17),buildUnderOwnUnits,&world.owner())==1);
         assert(nativePreparedProbes==0 && nativeSends==sends);
         assert(mockScratch[0]==77 && mockScratch[1]==0xABCDE);
         // TAHook supplies exactly three DWORDs. Reading MOUSEEVENT::Msg here
@@ -1549,7 +1556,7 @@ static void TestPreparedFreeGroundAndIneligibleNativeFallback() {
     checkingSite=true;
     assert(ProbePreparedExtractorBuild(&world.defs[4],Packed(17,17),0,&world.owner())==37);
     checkingSite=false;
-    assert(ProbePreparedExtractorBuild(&world.defs[4],Packed(17,17),1,&world.owner())==37);
+    assert(ProbePreparedExtractorBuild(&world.defs[4],Packed(17,17),7,&world.owner())==37);
     assert(ProbePreparedExtractorBuild(&world.defs[3],Packed(17,17),0,&world.owner())==37);
     assert(ProbePreparedExtractorBuild(&world.defs[4],Packed(17,17),0,&world.ta.Players[1])==37);
     assert(gridCalls==0 && nativeSends==0);
