@@ -18,6 +18,12 @@
 #include "ExternQuickKey.h "
 #include "tahook.h"
 #include "DrawnMove.h"
+#if MEX_UPGRADE_ENABLE
+#include "MexUpgrade.h"
+#if PREPEND_ORDERS_ENABLE
+#include "PrependOrders.h"
+#endif
+#endif
 #include "Profiler.h"
 
 #include <math.h>
@@ -433,6 +439,29 @@ void MegaMapControl::Set (int VirtualKey)
 	MegaMapVirtulKey= VirtualKey;
 }
 
+#if MEX_UPGRADE_ENABLE
+bool MegaMapControl::UpgradeCommand(UINT message, WPARAM keys, int x, int y)
+{
+    // Megamap STOP commands use release; a real selection drag retains its
+    // original path. Do not let an upgrade also become selection or movement.
+    const bool left = TAmainStruct_Ptr->InterfaceType == 0 && message == WM_LBUTTONUP
+        && SelectState == selectbuttom::down && !OrderIssuedOnDown;
+    const bool right = TAmainStruct_Ptr->InterfaceType == 1 && message == WM_RBUTTONUP;
+    if (!left && !right) return false;
+    MouseMove(x, y);
+    MOUSEEVENT mouse = {};
+    mouse.Msg = message;
+    mouse.fwKeys = static_cast<unsigned>(keys);
+#if PREPEND_ORDERS_ENABLE
+    PrependOrders::Batch prependBatch(PrependOrders::ModifierForMouse(mouse.fwKeys), true);
+#endif
+    if (!MexUpgrade::TryCommand(TAmainStruct_Ptr, &mouse)) return false;
+    SelectState = selectbuttom::none;
+    OrderIssuedOnDown = FALSE;
+    return true;
+}
+#endif
+
 bool MegaMapControl::Message(HWND WinProcWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 {
 	bool LBMD;
@@ -529,6 +558,10 @@ bool MegaMapControl::Message(HWND WinProcWnd, UINT Msg, WPARAM wParam, LPARAM lP
 			{
 				xPos= xPos- MegaMapScreen.left;
 				yPos= yPos- MegaMapScreen.top;
+
+#if MEX_UPGRADE_ENABLE
+                if (UpgradeCommand(Msg, wParam, xPos, yPos)) return true;
+#endif
 
 #if DRAWN_MOVE_FORMATIONS_ENABLE
                 // Capture a move drag before SelectDown can issue a prepared

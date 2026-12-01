@@ -54,8 +54,9 @@ away from the extractor area restores normal controls.
 Only owned, reclaimable stationary buildings intersecting the chosen footprint
 are cleared. No building outside that footprint is reclaimed just because it
 originally activated the preview. Clearance runs first, then the anchor
-extractor, then the new build. Enemy/allied buildings, mobile units, invalid
-terrain, slope and water-depth failures still prevent placement. A green
+extractor, then the new build. Owned mobile units can move aside through the
+existing construction behavior and are never reclaimed. Enemy/allied units,
+invalid terrain, slope and water-depth failures still prevent placement. A green
 footprint means the plan is possible; a red footprint means it is not.
 The stock pointer is retained, without custom arrow/X icons. Nanoframe styling
 uses the existing NanoframePreview preference; disabling models still leaves

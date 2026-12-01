@@ -276,8 +276,10 @@ namespace
         }
 #endif
         // Bit 1 is native main-viewport membership; it is independent of the
-        // hovered unit. Minimap/sidebar positions must never arm this feature.
-        if ((ta.BuildSpotState & 10) != 2) return false;
+        // hovered unit. Native left-DOWN also sets selection bit 3 until UP.
+        // Keep an armed placement alive through that press; fresh selection
+        // drags are excluded separately before a new context can be armed.
+        if (!(ta.BuildSpotState & 2)) return false;
         point = ta.MouseMapPos;
         return true;
     }
@@ -337,6 +339,27 @@ namespace
         return &unit;
     }
 
+    bool EvacuatesForBuild(const TAdynmemStruct& ta, const PlayerStruct& owner,
+        unsigned slot, int tileX, int tileY)
+    {
+#if CONSTRUCTION_KICKOUT_ENABLE
+        if (!slot || !ta.BeginUnitsArray_p || !ta.EndOfUnitsArray_p
+            || ta.EndOfUnitsArray_p < ta.BeginUnitsArray_p
+            || slot > static_cast<size_t>(ta.EndOfUnitsArray_p - ta.BeginUnitsArray_p)) return false;
+        const auto& unit = ta.BeginUnitsArray_p[slot];
+        return LiveOwned(unit, owner) && unit.IsUnit && unit.Nanoframe == 0.0f
+            && unit.UnitType->bmcode != 0 && (unit.UnitType->UnitTypeMask_0 & canmove)
+            && unit.UnitType->lRawSpeed_maxvelocity > 0
+            && static_cast<unsigned short>(unit.UnitInGameIndex) == slot
+            && unit.XGridPos >= 0 && unit.YGridPos >= 0 && unit.SizeFootX > 0 && unit.SizeFootZ > 0
+            && tileX >= unit.XGridPos && tileX < unit.XGridPos + unit.SizeFootX
+            && tileY >= unit.YGridPos && tileY < unit.YGridPos + unit.SizeFootZ;
+#else
+        (void)ta; (void)owner; (void)slot; (void)tileX; (void)tileY;
+        return false;
+#endif
+    }
+
     bool CheckReplacementTile(const TAdynmemStruct& ta, PlayerStruct& owner,
         const UnitStruct& old, unsigned slot, const UnitDefStruct& def, int left, int top,
         Position_Dword& position, unsigned& blocker, UnitStruct& constructor,
@@ -366,6 +389,16 @@ namespace
                 }
                 else
                 {
+                    if (EvacuatesForBuild(ta, owner, occupant, tileX, tileY))
+                    {
+                        // Match normal construction under movable own units.
+                        // The existing MOBILEBUILD/VTOL blocked-area handlers
+                        // perform evacuation later; a preview issues no orders
+                        // and never turns a mobile occupant into a reclaim.
+                        // Keep yard reservations and all terrain checks intact.
+                        yard[row * def.FootX + column] &= ~0x06;
+                        continue;
+                    }
                     UnitStruct* building = ClearanceBuilding(ta, owner, constructor, occupant, tileX, tileY);
                     if (!building) { blocker = occupant; return false; }
                     if (std::find(clearance.begin(), clearance.end(), building) == clearance.end())
@@ -456,8 +489,9 @@ namespace
                         && ReplacementIntersectsTarget(*unit, def, left, top)) return unit;
         return nullptr;
     }
-    UnitStruct* SelectedUpgradeConstructor(TAdynmemStruct* ta)
+    UnitStruct* SelectedUpgradeConstructor(TAdynmemStruct* ta, bool* nativeSelecting = nullptr)
     {
+        if (nativeSelecting) *nativeSelecting = false;
         if (!ta || !DataShare || DataShare->TAProgress != TAInGame || DataShare->PlayingDemo
             || ta->PrepareOrder_Type != ordertype::STOP || (ta->InterfaceType != 0 && ta->InterfaceType != 1))
             return nullptr;
@@ -465,6 +499,7 @@ namespace
         bool megamap = false;
         if (!PlacementPointer(*ta, pointer, megamap)
             || (!megamap && ta->InterfaceType == 1 && !(ta->BuildSpotState & 4))) return nullptr;
+        if (nativeSelecting) *nativeSelecting = !megamap && (ta->BuildSpotState & 8) != 0;
         const int player = ta->LocalHumanPlayer_PlayerID;
         if (player < 0 || player >= 10 || !ta->UnitDef || !ta->FeatureMap
             || !ta->BeginUnitsArray_p || !ta->EndOfUnitsArray_p
@@ -486,7 +521,8 @@ namespace
     bool FindUpgradeTarget(TAdynmemStruct* ta, Upgrade& upgrade)
     {
         upgrade = {};
-        auto* constructor = SelectedUpgradeConstructor(ta);
+        bool nativeSelecting = false;
+        auto* constructor = SelectedUpgradeConstructor(ta, &nativeSelecting);
         if (!constructor) { ClearHoverContext(); return false; }
         const int player = ta->LocalHumanPlayer_PlayerID;
         auto& owner = ta->Players[player];
@@ -514,6 +550,9 @@ namespace
         if (!anchor)
         {
             ClearHoverContext();
+            // A native press may preserve a context that was armed before
+            // DOWN, but dragging a selection across a mex must not arm one.
+            if (nativeSelecting) return false;
             // A fresh context must begin on an actually hovered extractor. A
             // nearby old building alone never arms a new selection's move click.
             auto* pointed = HoverExtractor(*ta, owner, ta->MouseOverUnit);
@@ -1053,7 +1092,7 @@ bool MexUpgrade::Enabled()
     if (!MyConfig) return false;
     static const bool enabled = [] {
         const bool active = MyConfig->GetIniBool("MexUpgrade", TRUE) != FALSE;
-        if (active) IDDrawSurface::OutptTxt("[MexUpgrade] build=hover-placement-v12");
+        if (active) IDDrawSurface::OutptTxt("[MexUpgrade] build=hover-placement-v13");
         return active;
     }();
     return enabled;
@@ -1192,20 +1231,42 @@ bool MexUpgrade::TryCommand(TAdynmemStruct* ta, const _MOUSEEVENT* mouse)
     // An eligible extractor takes precedence over additive selection. All
     // other clicks fall through to the stock selection or order handler.
     const bool leftCommand = ta->InterfaceType == 0 && mouse->Msg == WM_LBUTTONUP && !(mouse->fwKeys & MK_RBUTTON);
-    const bool rightCommand = ta->InterfaceType == 1 && mouse->Msg == WM_RBUTTONDOWN
+    bool megamap = false;
+#if USEMEGAMAP
+    auto* controller = GUIExpander && GUIExpander->myMinimap
+        ? GUIExpander->myMinimap->Controler : nullptr;
+    megamap = controller && controller->IsBliting();
+#endif
+    // Megamap orders are issued on right-UP; the native battlefield handles
+    // right-DOWN. Use the same phase as the caller so a press cannot fire twice.
+    const bool rightCommand = ta->InterfaceType == 1
+        && mouse->Msg == (megamap ? WM_RBUTTONUP : WM_RBUTTONDOWN)
         && !(mouse->fwKeys & MK_LBUTTON);
     if (!leftCommand && !rightCommand) return false;
 
     Upgrade upgrade = {};
     if (!FindUpgradeTarget(ta, upgrade)) return shift && CancelTrackedAtMouse(ta);
     const auto actions = UpgradeActions(*upgrade.constructor);
-    if (!actions.reclaim || !actions.build) return false;
+    if (!actions.reclaim || !actions.build) return true;
     // Existing orders can still be cancelled if the site is now blocked.
     if (shift && CancelUpgrade(*ta, upgrade, actions)) return true;
     // A blocked armed placement behaves like native build placement: refuse
     // it without turning the same click into an unrelated move or attack.
     if (!PrepareUpgrade(*ta, upgrade, true)) return true;
-    return QueueUpgrade(*ta, upgrade, actions, shift);
+    if (!QueueUpgrade(*ta, upgrade, actions, shift))
+    {
+        static unsigned rejectedLogs = 0;
+        if (rejectedLogs < 8)
+        {
+            ++rejectedLogs;
+            IDDrawSurface::OutptFmtTxt("[MexUpgrade] armed placement queue rejected: builder=%u extractor=%u build=%d",
+                static_cast<unsigned short>(upgrade.constructor->UnitInGameIndex),
+                static_cast<unsigned short>(upgrade.target->UnitInGameIndex), upgrade.type);
+        }
+    }
+    // Once the player clicked an armed preview, an inability to queue it must
+    // never turn that click into a stock move, attack or extractor selection.
+    return true;
 }
 
 #else

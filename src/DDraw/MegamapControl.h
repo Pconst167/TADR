@@ -73,6 +73,9 @@ public:
 
 	void Set (int VirtualKey);
 private:
+#if MEX_UPGRADE_ENABLE
+    bool UpgradeCommand(UINT message, WPARAM keys, int x, int y);
+#endif
 	BOOL RightDown (int x, int y, bool shift);
 	BOOL RightUp (int x, int y, bool shift);
 	BOOL LeftDown (int x, int y, bool shift);

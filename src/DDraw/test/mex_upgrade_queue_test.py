@@ -212,7 +212,7 @@ bool ModifierForMouse(unsigned){return false;}
                 "-std=c++11", "-Wall", "-Wextra", "-Werror", "-g",
                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
                 "-I", str(DDRAW), "-DTDRAW_CONFIG_ESCALATION", "-DMEX_UPGRADE_ENABLE=1",
-                "-DPREPEND_ORDERS_ENABLE=" + str(prepend), "-DDRAWN_MOVE_FORMATIONS_ENABLE=0",
+                "-DPREPEND_ORDERS_ENABLE=" + str(prepend), "-DCONSTRUCTION_KICKOUT_ENABLE=1", "-DDRAWN_MOVE_FORMATIONS_ENABLE=0",
                 "-DGRID_BUILDING_ENABLE=0", str(cpp), "-o", str(binary),
             ], check=True)
             for enabled in ("1", "0"):

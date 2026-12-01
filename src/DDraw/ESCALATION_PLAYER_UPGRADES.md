@@ -31,6 +31,8 @@ footprint preview the replacement. The nanoframe follows the pointer on the
 normal build grid. Only the exact chosen footprint is checked and cleared, allowing partial overlap and multiple
 extractor positions around large metal patches. Only the player's own blocking
 buildings inside that footprint are reclaimed.
+Your mobile units can occupy the chosen footprint and move aside through the
+normal construction behavior; they are never added to the reclaim queue.
 Construction, movement, production and queued orders use TA's native commands.
 
 Cursor sharing negotiates capability before sending the unchanged 65-byte

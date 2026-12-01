@@ -53,11 +53,12 @@ HARNESS = r'''
 #endif
 #define _strnicmp strncasecmp
 #define __stdcall
+using UINT=unsigned;using WPARAM=std::uintptr_t;
 constexpr int TRUE = 1, FALSE = 0;
-constexpr unsigned builder = 1, canfly = 2, WATCH = 4;
+constexpr unsigned builder = 1, canfly = 2, WATCH = 4, canmove = 8;
 constexpr int UnitSelected_State = 0x10, Player_LocalHuman = 1, TAInGame = 1;
 constexpr unsigned MK_CONTROL = 8, MK_SHIFT = 4, MK_RBUTTON = 2, MK_LBUTTON = 1;
-constexpr unsigned WM_LBUTTONUP = 0x202, WM_RBUTTONDOWN = 0x204, VK_CONTROL = 0x11, VK_MENU = 0x12;
+constexpr unsigned WM_LBUTTONDOWN = 0x201, WM_LBUTTONUP = 0x202, WM_RBUTTONDOWN = 0x204, WM_RBUTTONUP = 0x205, VK_CONTROL = 0x11, VK_MENU = 0x12;
 namespace ordertype { constexpr int STOP = 1; }
 struct POINT { int x=0,y=0; };
 struct RECT { int left=0,top=0,right=0,bottom=0; };
@@ -85,6 +86,7 @@ struct UnitDefStruct {
     char Side[8] = {};
     short* CANBUILD_ptr = nullptr;
     int canbuildCount = 0, bmcode = 0, FootX = 1, FootY = 1, buildLimit = -1, GUINum = 2;
+    int lRawSpeed_maxvelocity = 0;
     float extractsmetal = 0;
     unsigned UnitTypeMask_0 = 0;
     char* YardMap = nullptr;
@@ -150,9 +152,28 @@ struct MockMegaMap {
 };
 struct MockMinimap{MockMegaMap* Controler=nullptr;};
 struct MockGUI{MockMinimap* myMinimap=nullptr;};
+#if USEMEGAMAP
+namespace selectbuttom { enum SELECTBUTTOM { down,select,up,none }; }
+struct MegaMapControl {
+    TAdynmemStruct* TAmainStruct_Ptr=nullptr;
+    MockMegaMap* projection=nullptr;
+    selectbuttom::SELECTBUTTOM SelectState=selectbuttom::down;
+    bool OrderIssuedOnDown=false;
+    int moves=0,lastX=0,lastY=0;
+    void MouseMove(int x,int y) {
+        ++moves;lastX=x;lastY=y;
+        projection->PubCursorX=x;projection->PubCursorY=y;
+        projection->ground.X=static_cast<unsigned short>(x*2);
+        projection->ground.Y=static_cast<unsigned short>(y*2);projection->ground.Z=77;
+        TAmainStruct_Ptr->MouseOverUnit=0;
+    }
+    bool UpgradeCommand(UINT,WPARAM,int,int);
+};
+#endif
 static MockGUI* GUIExpander=nullptr;
 static TAdynmemStruct* mockWorld;
 struct _MOUSEEVENT { unsigned fwKeys = 0, Msg = WM_LBUTTONUP; };
+using MOUSEEVENT=_MOUSEEVENT;
 struct SharedData { int TAProgress = TAInGame; bool PlayingDemo = false; } shared;
 static SharedData* DataShare = &shared;
 struct Config {
@@ -176,7 +197,7 @@ struct IDDrawSurface {
 static bool controlDown, altDown;
 static int cursorChanges, feedbackDrawCalls;
 static unsigned mockTick, worldSerial;
-static std::vector<UnitStruct*> unreclaimable;
+static std::vector<UnitStruct*> unreclaimable, reclaimChecks;
 static int MockFeedbackKeyDown(int key) { assert(key == 0xF9); return 0; }
 static void MockDrawBuildSpotQueue(_OFFSCREEN* surface, const void*, UnitOrdersStruct* order, Position_Dword*, int) {
     assert(surface && surface->lpSurface && order && order->BuildUnitID);
@@ -235,6 +256,7 @@ static int TestGridSpot(UnitDefStruct* preview, unsigned packed, unsigned slot, 
         || std::find(allowedGridSites.begin(), allowedGridSites.end(), packed) != allowedGridSites.end());
 }
 static bool CanReclaim(UnitStruct*, UnitStruct* target) {
+    reclaimChecks.push_back(target);
     return reclaimAllowed && std::find(unreclaimable.begin(),unreclaimable.end(),target) == unreclaimable.end();
 }
 static Actions UpgradeActions(const UnitStruct&) { return {11,12}; }
@@ -325,7 +347,7 @@ struct World {
     GAFSequence stockCursor = {}, otherCursor = {};
     World(int footX = 7, int footY = 7) : yard(footX * footY, 3) {
         gridAllowed = reclaimAllowed = true; checkingSite = false;
-        ta.GameTime = mockTick = ++worldSerial * 100; unreclaimable.clear();
+        ta.GameTime = mockTick = ++worldSerial * 100; unreclaimable.clear(); reclaimChecks.clear();
         gridCalls = nativeSends = removedOrders = failSendAt = 0; probedYard.clear(); allocatedOrders.clear();
         allowedGridSites.clear(); probedSites.clear();
         buildMenuCalls = 0; buildMenuPages = {"",BuildButton("ARMMAS") + BuildButton("ARMMOHO")};
@@ -338,7 +360,7 @@ struct World {
         ta.UnitDef = defs; ta.FeatureMap = map.data(); mockWorld = &ta;
         ta.BeginUnitsArray_p = units; ta.EndOfUnitsArray_p = units+7; // Native range is inclusive.
         auto& owner = ta.Players[0]; owner.Units = units+1; owner.UnitsAry_End = units+7; owner.PlayerInfo = &info;
-        Name(defs[1], "ARMACON"); defs[1].bmcode = 1; defs[1].UnitTypeMask_0 = builder;
+        Name(defs[1], "ARMACON"); defs[1].bmcode = 1; defs[1].UnitTypeMask_0 = builder | canmove; defs[1].lRawSpeed_maxvelocity = 10;
         defs[1].CANBUILD_ptr = canbuild; defs[1].canbuildCount = 2;
         Name(defs[2], "ARMMOHO"); defs[2].extractsmetal = .003f;
         Name(defs[3], "ARMMAS"); defs[3].extractsmetal = .009f; defs[3].UnitTypeMask_0 = kDefinitionEnabled;
@@ -1277,13 +1299,142 @@ static void TestMegamapUsesProjectedGroundDespiteStaleNativeFlags() {
         world.ta.MouseOverUnit=0;mega.ground.X=365;mega.ground.Y=349;
         assert(MexUpgrade::GetPreview(&world.ta,preview) && preview.valid);
         assert(preview.x==360 && preview.y==344);
-        _MOUSEEVENT click;click.Msg=interface?WM_RBUTTONDOWN:WM_LBUTTONUP;
+        _MOUSEEVENT click;click.Msg=interface?WM_RBUTTONUP:WM_LBUTTONUP;
         assert(MexUpgrade::TryCommand(&world.ta,&click));
         auto* build=LastBuild(world.units[1]);assert(build && build->Pos.X==360 && build->Pos.Y==344);
         mega.inMap=false;
         assert(!MexUpgrade::GetPreview(&world.ta,preview));
         mega.inMap=true;
         assert(!MexUpgrade::GetPreview(&world.ta,preview)); // Leaving the megamap clears the arm.
+        GUIExpander=nullptr;
+    }
+#endif
+}
+
+
+static void TestNativePressRenderReleaseKeepsArmedPlacement() {
+    for(unsigned viewport:{2u,6u})for(bool queued:{false,true}) {
+        World world;MexUpgrade::Preview preview;
+        Aim(world,328,328,2);world.ta.BuildSpotState=static_cast<int>(viewport);
+        assert(MexUpgrade::GetPreview(&world.ta,preview) && preview.valid);
+        Aim(world,365,349);world.ta.BuildSpotState=static_cast<int>(viewport);
+        assert(MexUpgrade::GetPreview(&world.ta,preview) && preview.valid);
+        const auto shown=preview;
+        world.ta.BuildSpotState|=8; // Native LBUTTONDOWN begins CIRCLESELECTING before the UP hook.
+        assert(MexUpgrade::GetPreview(&world.ta,preview) && preview.valid);
+        assert(preview.x==shown.x && preview.y==shown.y && nativeSends==0);
+        world.ta.BuildSpotState&=~8; // Native release clears it before DispatchSmallMapCommand.
+        _MOUSEEVENT click;click.fwKeys=queued?MK_SHIFT:0;
+        assert(MexUpgrade::TryCommand(&world.ta,&click));
+        auto* build=LastBuild(world.units[1]);
+        assert(build && build->Pos.X==shown.x && build->Pos.Y==shown.y && nativeSends==2);
+    }
+    World unarmed;MexUpgrade::Preview preview;
+    Aim(unarmed,328,328,2);unarmed.ta.BuildSpotState|=8;
+    assert(!MexUpgrade::GetPreview(&unarmed.ta,preview)); // An ordinary selection drag must not arm on a mex.
+    Aim(unarmed,365,349);unarmed.ta.BuildSpotState|=8;
+    assert(!MexUpgrade::GetPreview(&unarmed.ta,preview));
+    unarmed.ta.BuildSpotState&=~8;_MOUSEEVENT click;
+    assert(!MexUpgrade::TryCommand(&unarmed.ta,&click) && nativeSends==0);
+}
+static void TestArmedQueueRejectionCannotBecomeMovement() {
+    World world;MexUpgrade::Preview preview;
+    Aim(world,328,328,2);assert(MexUpgrade::GetPreview(&world.ta,preview) && preview.valid);
+    Aim(world,365,349);assert(MexUpgrade::GetPreview(&world.ta,preview) && preview.valid);
+    Position_Dword position={};position.X=position.Y=104;
+    Append(12,0,&world.units[1],nullptr,&position,3,0);
+    auto* manual=world.units[1].UnitOrders;
+    UpgradeBatch seed;seed.constructorSlot=1;seed.constructorType=world.units[1].UnitID;
+    seed.constructorDef=world.units[1].UnitType;seed.orders.push_back(DescribeOrder(*manual));
+    batchWorld=&world.ta;batchDefinitions=world.ta.UnitDef;batchUnits=world.ta.BeginUnitsArray_p;
+    batchPlayer=0;batchTick=world.ta.GameTime;upgradeBatches.assign(kMaxUpgradeBatches,seed);
+    const int before=nativeSends;_MOUSEEVENT click;
+    assert(MexUpgrade::TryCommand(&world.ta,&click)); // QueueUpgrade returns false, but the armed click stays consumed.
+    assert(nativeSends==before && world.units[1].UnitOrders==manual && !manual->NextOrder);
+}
+static void PutFriendlyMover(World& world,int slot=3) {
+    PutBuilding(world,slot,17,17);
+    auto& unit=world.units[slot];unit.UnitID=8;unit.IsUnit=reinterpret_cast<void*>(1);
+    unit.UnitType->bmcode=1;unit.UnitType->UnitTypeMask_0=canmove;unit.UnitType->lRawSpeed_maxvelocity=10;
+    world.map[17*32+17].flags=0; // Native ground movers stamp Cell.unit, not the yard reservation flag.
+}
+static void TestFriendlyMobileUsesNativeEvacuationWithoutReclaim() {
+    for(bool constructor:{false,true}) {
+        World world;
+        UnitStruct* mover=nullptr;
+        if(constructor) {
+            mover=&world.units[1];mover->XGridPos=mover->YGridPos=17;
+            mover->SizeFootX=mover->SizeFootZ=1;
+            world.map[17*32+17].occupyingUnitNumber=1;
+        } else {PutFriendlyMover(world);mover=&world.units[3];}
+        unreclaimable.push_back(mover); // Commanders and normal troops need not be reclaimable to move aside.
+        const auto yard=world.yard;const auto map=world.map;
+        MexUpgrade::Preview preview;Aim(world,328,328,2);
+        assert(MexUpgrade::GetPreview(&world.ta,preview));
+        assert(preview.valid==bool(CONSTRUCTION_KICKOUT_ENABLE));
+        _MOUSEEVENT click;assert(MexUpgrade::TryCommand(&world.ta,&click));
+        if(CONSTRUCTION_KICKOUT_ENABLE) {
+            assert(probedYard[0]==1); // Preserve bit0x01; mask only the mobile occupancy bits0x06.
+            const auto targets=DestructionTargets(world.units[1]);
+            assert(targets.size()==1 && targets[0]==&world.old() && nativeSends==2);
+            assert(std::find(reclaimChecks.begin(),reclaimChecks.end(),mover)==reclaimChecks.end());
+        } else assert(nativeSends==0 && !world.units[1].UnitOrders);
+        assert(world.yard==yard);
+        for(unsigned i=0;i<map.size();++i)
+            assert(world.map[i].occupyingUnitNumber==map[i].occupyingUnitNumber && world.map[i].flags==map[i].flags);
+    }
+    for(int reason=0;reason<8;++reason) {
+        World world;PutFriendlyMover(world);
+        if(reason==0)world.units[3].Owner_PlayerPtr0=&world.ta.Players[1];
+        if(reason==1)world.units[3].Nanoframe=.5f;
+        if(reason==2)world.units[3].IsUnit=nullptr;
+        if(reason==3)world.defs[8].UnitTypeMask_0&=~canmove;
+        if(reason==4)world.defs[8].lRawSpeed_maxvelocity=0;
+        if(reason==5)world.units[3].UnitInGameIndex=4;
+        if(reason==6)world.units[3].XGridPos=5;
+        if(reason==7)world.map[17*32+17].flags=2; // An unexplained yard reservation must remain blocked.
+        MexUpgrade::Preview preview;Aim(world,328,328,2);
+        assert(MexUpgrade::GetPreview(&world.ta,preview) && !preview.valid);
+        _MOUSEEVENT click;assert(MexUpgrade::TryCommand(&world.ta,&click));
+        assert(nativeSends==0 && removedOrders==0);
+    }
+    World terrain;PutFriendlyMover(terrain);gridAllowed=false;
+    MexUpgrade::Preview preview;Aim(terrain,328,328,2);
+    assert(MexUpgrade::GetPreview(&terrain.ta,preview) && !preview.valid && nativeSends==0);
+}
+
+
+static void TestActualMegamapReleaseAdapter() {
+#if USEMEGAMAP
+    for(int interface:{0,1}) {
+        World world;world.ta.InterfaceType=interface;world.ta.BuildSpotState=0;
+        MockMegaMap projection;projection.active=true;projection.ground.X=projection.ground.Y=328;projection.ground.Z=77;
+        MockMinimap mini;mini.Controler=&projection;MockGUI gui;gui.myMinimap=&mini;GUIExpander=&gui;
+        MegaMapControl input;input.TAmainStruct_Ptr=&world.ta;input.projection=&projection;
+        MexUpgrade::Preview preview;assert(MexUpgrade::GetPreview(&world.ta,preview) && preview.valid);
+        assert(!input.UpgradeCommand(interface?WM_RBUTTONDOWN:WM_LBUTTONDOWN,0,183,175));
+        assert(nativeSends==0 && input.moves==0); // Press has no upgrade; native release remains authoritative.
+        assert(input.UpgradeCommand(interface?WM_RBUTTONUP:WM_LBUTTONUP,0,183,175));
+        auto* build=LastBuild(world.units[1]);assert(build && build->Pos.X==360 && build->Pos.Y==344);
+        assert(input.moves==1 && input.lastX==183 && input.lastY==175);
+        assert(input.SelectState==selectbuttom::none && !input.OrderIssuedOnDown && nativeSends==2);
+        GUIExpander=nullptr;
+    }
+    for(int reason=0;reason<5;++reason) {
+        World world;world.ta.BuildSpotState=0;
+        MockMegaMap projection;projection.active=true;projection.ground.X=projection.ground.Y=328;projection.ground.Z=77;
+        MockMinimap mini;mini.Controler=&projection;MockGUI gui;gui.myMinimap=&mini;GUIExpander=&gui;
+        MegaMapControl input;input.TAmainStruct_Ptr=&world.ta;input.projection=&projection;
+        MexUpgrade::Preview preview;assert(MexUpgrade::GetPreview(&world.ta,preview));
+        unsigned keys=0;
+        if(reason==0)input.SelectState=selectbuttom::select; // Native selection drag.
+        if(reason==1)input.OrderIssuedOnDown=true; // Prepared MOVE/BUILD already owned this release.
+        if(reason==2)keys=MK_CONTROL;
+        if(reason==3)altDown=true;
+        if(reason==4)keys=MK_RBUTTON;
+        assert(!input.UpgradeCommand(WM_LBUTTONUP,keys,183,175));
+        assert(nativeSends==0 && removedOrders==0);
+        if(reason<2)assert(input.moves==0); // Refused before reprojecting or trying a fresh upgrade.
         GUIExpander=nullptr;
     }
 #endif
@@ -1359,8 +1510,12 @@ int main(int argc, char** argv) {
         TestDifferentFootprintDoesNotCancelQueuedBuild();
         TestFarGroundFallsThroughAndLatchClears();
         TestHoverContextBoundaries();
+        TestNativePressRenderReleaseKeepsArmedPlacement();
+        TestArmedQueueRejectionCannotBecomeMovement();
+        TestFriendlyMobileUsesNativeEvacuationWithoutReclaim();
         TestLargePatchQueuesIndependentQuadrants();
         TestMegamapUsesProjectedGroundDespiteStaleNativeFlags();
+        TestActualMegamapReleaseAdapter();
     }
     else {
         World world; _MOUSEEVENT click;
@@ -1429,7 +1584,23 @@ def test_hook_guards():
             input=strip_includes((DDRAW / "ConstructionKickout.cpp").read_text()),
             text=True, capture_output=True, check=True).stdout
         assert ("MexUpgrade::CheckingSite" in kickout) == bool(enabled)
-    print("Extractor upgrade native-hook compile guards passed")
+    mega = (DDRAW / "MegamapControl.cpp").read_text()
+    message = extract(mega, "bool MegaMapControl::Message(")
+    matched = re.search(r"if\s*\(InControl\s*&&InMap\)\s*\{", message)
+    assert matched
+    controlled = extract(message, matched.group()[:-1])
+    call = "if (UpgradeCommand(Msg, wParam, xPos, yPos)) return true;"
+    assert call in controlled
+    assert controlled.index("xPos= xPos- MegaMapScreen.left;") < controlled.index(call)
+    assert controlled.index("yPos= yPos- MegaMapScreen.top;") < controlled.index(call)
+    assert controlled.index(call) < controlled.index("#if DRAWN_MOVE_FORMATIONS_ENABLE")
+    for enabled in (0,1):
+        compiled = subprocess.run(shlex.split(os.environ.get("CXX", "g++")) + [
+            "-E", "-P", "-x", "c++", "-DUSEMEGAMAP=1", "-DMEX_UPGRADE_ENABLE="+str(enabled), "-"],
+            input=strip_includes(mega),text=True,capture_output=True,check=True).stdout
+        assert ("bool MegaMapControl::UpgradeCommand(" in compiled)==bool(enabled)
+        assert ("if (UpgradeCommand(Msg, wParam, xPos, yPos)) return true;" in compiled)==bool(enabled)
+    print("Extractor upgrade native-hook and megamap release-integration guards passed")
 
 
 def build_harness(source):
@@ -1439,7 +1610,7 @@ def build_harness(source):
     signatures = (
         "bool UpgradeControlHeld(",
         "bool LiveOwned(", "UnitStruct* SingleSelectedUnit(", "const char* ReplacementName(", "bool IsUpgradeReplacement(",
-        "int FindReplacement(", "int FindBestReplacement(", "bool UnderBuildLimit(", "UnitStruct* ClearanceBuilding(", "bool PlacementPointer(", "bool CursorReplacementTile(",
+        "int FindReplacement(", "int FindBestReplacement(", "bool UnderBuildLimit(", "UnitStruct* ClearanceBuilding(", "bool EvacuatesForBuild(", "bool PlacementPointer(", "bool CursorReplacementTile(",
         "bool ReplacementIntersectsTarget(", "bool CheckReplacementTile(", "bool CheckReplacementSite(",
         "bool FindUpgradeTarget(", "bool PrepareUpgrade(",
         "UnitOrdersStruct* FindReclaim(", "bool IsBuildAt(", "bool IsReplacementBuild(",
@@ -1467,6 +1638,11 @@ def build_harness(source):
         methods = methods.replace(bridge, mock)
     harness = HARNESS.replace("// PRODUCTION_CONSTANTS_AND_TABLE", constants + "\n" + table).replace(
         "// PRODUCTION_FUNCTIONS", methods)
+    mega = (DDRAW / "MegamapControl.cpp").read_text()
+    adapter = extract(mega, "bool MegaMapControl::UpgradeCommand(")
+    harness = harness.replace("// PRODUCTION_FUNCTIONS", "")
+    harness = harness.replace("static void Name(UnitDefStruct& def", "#if USEMEGAMAP\n" + adapter
+        + "\n#endif\n\nstatic void Name(UnitDefStruct& def", 1)
     return harness
 
 
@@ -1491,7 +1667,7 @@ def main():
                 subprocess.run(shlex.split(os.environ.get("CXX", "g++")) + [
                     "-std=c++11", "-Wall", "-Wextra", "-Werror", "-g",
                     "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
-                    "-I", str(DDRAW), "-DTDRAW_CONFIG_" + mod, "-DPREPEND_ORDERS_ENABLE=0",
+                    "-I", str(DDRAW), "-DTDRAW_CONFIG_" + mod, "-DPREPEND_ORDERS_ENABLE=0", "-DCONSTRUCTION_KICKOUT_ENABLE=1",
                 ] + flags + [str(cpp if compiled else disabled), "-o", str(binary)], check=True)
                 for configured in ("1", "0"):
                     subprocess.run([str(binary), configured], check=True, env=env)
@@ -1501,7 +1677,7 @@ def main():
         subprocess.run(shlex.split(os.environ.get("CXX", "g++")) + [
             "-std=c++11", "-Wall", "-Wextra", "-Werror", "-g",
             "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-I", str(DDRAW),
-            "-DTDRAW_CONFIG_ESCALATION", "-DMEX_UPGRADE_ENABLE=1", "-DPREPEND_ORDERS_ENABLE=0",
+            "-DTDRAW_CONFIG_ESCALATION", "-DMEX_UPGRADE_ENABLE=1", "-DPREPEND_ORDERS_ENABLE=0", "-DCONSTRUCTION_KICKOUT_ENABLE=1",
             "-DDRAWN_MOVE_FORMATIONS_ENABLE=0", "-DGRID_BUILDING_ENABLE=0", "-DUSEMEGAMAP=1",
             str(cpp), "-o", str(mega_binary),
         ], check=True)
