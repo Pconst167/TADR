@@ -12,6 +12,9 @@
 #include "tafunctions.h"
 #include "taHPI.h"
 #include "TAConfig.h"
+#if CONSTRUCTION_KICKOUT_ENABLE
+#include "ConstructionKickout.h"
+#endif
 #if USEMEGAMAP
 #include "GUIExpand.h"
 #include "fullscreenminimap.h"
@@ -343,17 +346,17 @@ namespace
         unsigned slot, int tileX, int tileY)
     {
 #if CONSTRUCTION_KICKOUT_ENABLE
+        (void)tileX; (void)tileY;
         if (!slot || !ta.BeginUnitsArray_p || !ta.EndOfUnitsArray_p
             || ta.EndOfUnitsArray_p < ta.BeginUnitsArray_p
             || slot > static_cast<size_t>(ta.EndOfUnitsArray_p - ta.BeginUnitsArray_p)) return false;
         const auto& unit = ta.BeginUnitsArray_p[slot];
-        return LiveOwned(unit, owner) && unit.IsUnit && unit.Nanoframe == 0.0f
-            && unit.UnitType->bmcode != 0 && (unit.UnitType->UnitTypeMask_0 & canmove)
-            && unit.UnitType->lRawSpeed_maxvelocity > 0
+        // Match the existing construction kickout path, rather than infer
+        // mobility from definition flags or movement speed. IsUnit is the
+        // native movement object and the occupied map cell identifies it.
+        return LiveOwned(unit, owner)
             && static_cast<unsigned short>(unit.UnitInGameIndex) == slot
-            && unit.XGridPos >= 0 && unit.YGridPos >= 0 && unit.SizeFootX > 0 && unit.SizeFootZ > 0
-            && tileX >= unit.XGridPos && tileX < unit.XGridPos + unit.SizeFootX
-            && tileY >= unit.YGridPos && tileY < unit.YGridPos + unit.SizeFootZ;
+            && ConstructionKickout::CanEvacuate(&unit, ta.LocalHumanPlayer_PlayerID);
 #else
         (void)ta; (void)owner; (void)slot; (void)tileX; (void)tileY;
         return false;
@@ -1092,7 +1095,7 @@ bool MexUpgrade::Enabled()
     if (!MyConfig) return false;
     static const bool enabled = [] {
         const bool active = MyConfig->GetIniBool("MexUpgrade", TRUE) != FALSE;
-        if (active) IDDrawSurface::OutptTxt("[MexUpgrade] build=hover-placement-v13");
+        if (active) IDDrawSurface::OutptTxt("[MexUpgrade] build=hover-placement-v14");
         return active;
     }();
     return enabled;

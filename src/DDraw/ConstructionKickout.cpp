@@ -219,17 +219,18 @@ std::vector<UnitStruct*> ConstructionKickout::GetUnitsAtBuildPos(int x0, int y0,
 	return std::vector<UnitStruct*>(result.begin(), result.end());
 }
 
+bool ConstructionKickout::CanEvacuate(const UnitStruct* unit, int playerIndex)
+{
+	// IsUnit is the native motion object. Definition flags and default move
+	// stance do not decide whether normal construction can move a unit aside.
+	return unit && unit->IsUnit && unit->Owner_PlayerPtr0
+		&& unit->Owner_PlayerPtr0->PlayerAryIndex == playerIndex;
+}
+
 bool ConstructionKickout::IsUnitControlledByPlayerOrCheats(UnitStruct* unit)
 {
-	if (!unit->IsUnit)
-	{
-		return false;
-	}
-
-	TAdynmemStruct* taPtr = *(TAdynmemStruct**)0x00511de8;
-	bool isOwnUnit = unit->Owner_PlayerPtr0->PlayerAryIndex == taPtr->LocalHumanPlayer_PlayerID;
-	bool isCheatsEnabled = taPtr->SoftwareDebugMode & softwaredebugmode::CheatsEnabled;
-	return isOwnUnit;// || isCheatsEnabled;
+	const TAdynmemStruct* ta = *(TAdynmemStruct**)0x00511de8;
+	return CanEvacuate(unit, ta->LocalHumanPlayer_PlayerID);
 }
 
 ordertype::ORDERTYPE ConstructionKickout::GetOrderType(UnitOrdersStruct* orders)

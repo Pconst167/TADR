@@ -88,7 +88,7 @@ struct UnitDefStruct {
     int canbuildCount = 0, bmcode = 0, FootX = 1, FootY = 1, buildLimit = -1, GUINum = 2;
     int lRawSpeed_maxvelocity = 0;
     float extractsmetal = 0;
-    unsigned UnitTypeMask_0 = 0;
+    unsigned UnitTypeMask_0 = 0, UnitTypeMask_1 = 0;
     char* YardMap = nullptr;
 };
 struct PlayerStruct;
@@ -100,7 +100,7 @@ struct UnitStruct {
     unsigned UnitSelected = 0;
     short UnitInGameIndex = 0;
     float Nanoframe = 0;
-    void* IsUnit = nullptr;
+    int IsUnit = 0;
     unsigned short XPos = 0, YPos = 0, ZPos = 0;
     int XGridPos = 0, YGridPos = 0, SizeFootX = 0, SizeFootZ = 0;
     UnitOrdersStruct* UnitOrders = nullptr;
@@ -117,7 +117,7 @@ struct PlayerStruct {
     UnitStruct* Units = nullptr;
     UnitStruct* UnitsAry_End = nullptr;
     PlayerInfoStruct* PlayerInfo = nullptr;
-    int My_PlayerType = Player_LocalHuman;
+    int My_PlayerType = Player_LocalHuman, PlayerAryIndex = 0;
 };
 struct FeatureStruct { unsigned occupyingUnitNumber = 0, flags = 0; };
 struct TAdynmemStruct {
@@ -172,6 +172,9 @@ struct MegaMapControl {
 #endif
 static MockGUI* GUIExpander=nullptr;
 static TAdynmemStruct* mockWorld;
+struct ConstructionKickout {
+    static bool CanEvacuate(const UnitStruct* unit,int playerIndex);
+};
 struct _MOUSEEVENT { unsigned fwKeys = 0, Msg = WM_LBUTTONUP; };
 using MOUSEEVENT=_MOUSEEVENT;
 struct SharedData { int TAProgress = TAInGame; bool PlayingDemo = false; } shared;
@@ -359,6 +362,7 @@ struct World {
         ta.GameSreen_Rect.right=640;ta.GameSreen_Rect.bottom=416;
         ta.UnitDef = defs; ta.FeatureMap = map.data(); mockWorld = &ta;
         ta.BeginUnitsArray_p = units; ta.EndOfUnitsArray_p = units+7; // Native range is inclusive.
+        for(int player=0;player<10;++player) ta.Players[player].PlayerAryIndex=player;
         auto& owner = ta.Players[0]; owner.Units = units+1; owner.UnitsAry_End = units+7; owner.PlayerInfo = &info;
         Name(defs[1], "ARMACON"); defs[1].bmcode = 1; defs[1].UnitTypeMask_0 = builder | canmove; defs[1].lRawSpeed_maxvelocity = 10;
         defs[1].CANBUILD_ptr = canbuild; defs[1].canbuildCount = 2;
@@ -370,7 +374,7 @@ struct World {
             units[i].UnitID = i; units[i].UnitInGameIndex = i; units[i].UnitType = &defs[i];
             units[i].Owner_PlayerPtr0 = &owner; units[i].UnitSelected = 0x10000000;
         }
-        units[1].UnitSelected |= UnitSelected_State; units[1].IsUnit = reinterpret_cast<void*>(1);
+        units[1].UnitSelected |= UnitSelected_State; units[1].IsUnit = 1;
         units[2].XPos = units[2].YPos = 328; units[2].XGridPos = units[2].YGridPos = 18;
         units[2].SizeFootX = units[2].SizeFootZ = 5;
         for (int y = 18; y < 23; ++y) for (int x = 18; x < 23; ++x) map[y*32+x].occupyingUnitNumber = 2;
@@ -682,7 +686,7 @@ static void TestBuilderAndDefinitionEligibility() {
     assert(FindReplacement(world.ta, world.defs[2], world.defs[1], "ARMMAS") == 3);
     for (int reason = 0; reason < 4; ++reason) {
         World rejected;
-        if (reason == 0) rejected.units[1].IsUnit = nullptr;
+        if (reason == 0) rejected.units[1].IsUnit = 0;
         if (reason == 1) rejected.defs[1].bmcode = 0;
         if (reason == 2) rejected.defs[1].UnitTypeMask_0 &= ~builder;
         if (reason == 3) rejected.units[1].Nanoframe = .5f;
@@ -1354,20 +1358,33 @@ static void TestArmedQueueRejectionCannotBecomeMovement() {
 }
 static void PutFriendlyMover(World& world,int slot=3) {
     PutBuilding(world,slot,17,17);
-    auto& unit=world.units[slot];unit.UnitID=8;unit.IsUnit=reinterpret_cast<void*>(1);
-    unit.UnitType->bmcode=1;unit.UnitType->UnitTypeMask_0=canmove;unit.UnitType->lRawSpeed_maxvelocity=10;
+    auto& unit=world.units[slot];unit.UnitID=8;unit.IsUnit=1;
+    Name(*unit.UnitType,"ARMCOM");
+    unit.UnitType->bmcode=1;
+    // Native low Mask_0 bits are standing-move-order, not FBI canmove.
+    unit.UnitType->UnitTypeMask_0=0;unit.UnitType->UnitTypeMask_1=0x80;
+    unit.UnitType->lRawSpeed_maxvelocity=10;
     world.map[17*32+17].flags=0; // Native ground movers stamp Cell.unit, not the yard reservation flag.
 }
 static void TestFriendlyMobileUsesNativeEvacuationWithoutReclaim() {
-    for(bool constructor:{false,true}) {
+    for(bool constructor:{false,true}) for(int nativeState=0;nativeState<3;++nativeState) {
         World world;
         UnitStruct* mover=nullptr;
         if(constructor) {
-            mover=&world.units[1];mover->XGridPos=mover->YGridPos=17;
-            mover->SizeFootX=mover->SizeFootZ=1;
+            mover=&world.units[1];
             world.map[17*32+17].occupyingUnitNumber=1;
         } else {PutFriendlyMover(world);mover=&world.units[3];}
-        unreclaimable.push_back(mover); // Commanders and normal troops need not be reclaimable to move aside.
+        if(!constructor) mover->UnitType->UnitTypeMask_0=static_cast<unsigned>(nativeState==0?0:2);
+        if(nativeState==1) {
+            mover->UnitType->lRawSpeed_maxvelocity=0;
+            mover->UnitType->UnitTypeMask_1=0;
+        }
+        if(nativeState==2 && !constructor) mover->Nanoframe=.5f; // Native kickout owns its existing incomplete-build safeguards.
+        // Mobility/ownership come from native IsUnit. Static-building grid caches
+        // and FBI move flags are not extra requirements of ordinary construction.
+        mover->XGridPos=mover->YGridPos=-1;mover->SizeFootX=mover->SizeFootZ=0;
+        assert(ConstructionKickout::CanEvacuate(mover,world.ta.LocalHumanPlayer_PlayerID));
+        unreclaimable.push_back(mover);
         const auto yard=world.yard;const auto map=world.map;
         MexUpgrade::Preview preview;Aim(world,328,328,2);
         assert(MexUpgrade::GetPreview(&world.ta,preview));
@@ -1383,21 +1400,26 @@ static void TestFriendlyMobileUsesNativeEvacuationWithoutReclaim() {
         for(unsigned i=0;i<map.size();++i)
             assert(world.map[i].occupyingUnitNumber==map[i].occupyingUnitNumber && world.map[i].flags==map[i].flags);
     }
-    for(int reason=0;reason<8;++reason) {
+    for(int reason=0;reason<9;++reason) {
         World world;PutFriendlyMover(world);
         if(reason==0)world.units[3].Owner_PlayerPtr0=&world.ta.Players[1];
-        if(reason==1)world.units[3].Nanoframe=.5f;
-        if(reason==2)world.units[3].IsUnit=nullptr;
-        if(reason==3)world.defs[8].UnitTypeMask_0&=~canmove;
-        if(reason==4)world.defs[8].lRawSpeed_maxvelocity=0;
-        if(reason==5)world.units[3].UnitInGameIndex=4;
-        if(reason==6)world.units[3].XGridPos=5;
-        if(reason==7)world.map[17*32+17].flags=2; // An unexplained yard reservation must remain blocked.
+        if(reason==1) {
+            world.units[3].IsUnit=0;
+            world.defs[8].UnitTypeMask_0=canmove; // Nonzero standing order cannot substitute for native mobility.
+        }
+        if(reason==2)world.units[3].UnitInGameIndex=4;
+        if(reason==3)world.map[17*32+17].flags=2; // Unexplained yard reservation remains blocked.
+        if(reason==4)world.units[3].UnitID=0;
+        if(reason==5)world.units[3].UnitType=nullptr;
+        if(reason==6)world.units[3].UnitSelected|=0x4000;
+        if(reason==7)world.units[3].Owner_PlayerPtr0=nullptr;
+        if(reason==8)world.owner().PlayerAryIndex=1;
         MexUpgrade::Preview preview;Aim(world,328,328,2);
         assert(MexUpgrade::GetPreview(&world.ta,preview) && !preview.valid);
         _MOUSEEVENT click;assert(MexUpgrade::TryCommand(&world.ta,&click));
         assert(nativeSends==0 && removedOrders==0);
     }
+    assert(!ConstructionKickout::CanEvacuate(nullptr,0));
     World terrain;PutFriendlyMover(terrain);gridAllowed=false;
     MexUpgrade::Preview preview;Aim(terrain,328,328,2);
     assert(MexUpgrade::GetPreview(&terrain.ta,preview) && !preview.valid && nativeSends==0);
@@ -1636,6 +1658,11 @@ def build_harness(source):
         if methods.count(bridge) != 1:
             raise RuntimeError("Expected one native feedback bridge to mock: " + bridge)
         methods = methods.replace(bridge, mock)
+    kickout = (DDRAW / "ConstructionKickout.cpp").read_text()
+    evacuation = extract(kickout, "bool ConstructionKickout::CanEvacuate(")
+    native_eligibility = extract(kickout, "bool ConstructionKickout::IsUnitControlledByPlayerOrCheats(")
+    assert "CanEvacuate(" in native_eligibility and "LocalHumanPlayer_PlayerID" in native_eligibility
+    methods = evacuation + "\n\n" + methods
     harness = HARNESS.replace("// PRODUCTION_CONSTANTS_AND_TABLE", constants + "\n" + table).replace(
         "// PRODUCTION_FUNCTIONS", methods)
     mega = (DDRAW / "MegamapControl.cpp").read_text()
