@@ -57,6 +57,8 @@ grid or Alt row: occupied slots queue reclaiming the old extractors before
 building, and empty slots retain ordinary construction. The selected building
 type and exact footprint are preserved. Equal or stronger extractors prevent
 placement rather than being reclaimed for a downgrade.
+With grid building enabled, extractor grids take priority over rings around
+existing buildings. Alt still selects a freeform row.
 
 Only owned, reclaimable stationary buildings intersecting the chosen footprint
 are cleared. No building outside that footprint is reclaimed just because it

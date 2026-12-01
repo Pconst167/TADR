@@ -50,6 +50,7 @@ class CTAHook
     void WriteDTLine();
     void CalculateLine();
 #if GRID_BUILDING_ENABLE
+    bool IsExtractorGridBuild() const;
     bool UpdateRectangleMouse(LPARAM lParam);
     void RefreshRectangleFootprint();
     bool RectangleValid;

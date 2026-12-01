@@ -1454,6 +1454,7 @@ static void SelectPreparedExtractor(World& world,const char* oldName="ARMMEX",
     Name(world.defs[2],oldName);world.defs[2].extractsmetal=std::strstr(oldName,"MOHO")?.003f:.001f;
     world.defs[requestedType]=world.defs[3];Name(world.defs[requestedType],requestedName);
     world.defs[requestedType].extractsmetal=std::strstr(requestedName,"MAS")?.009f:.003f;
+    if(requestedType!=3 && std::strcmp(world.defs[3].UnitName,requestedName)==0)Name(world.defs[3],"OTHER");
     buildMenuPages={"",BuildButton(world.defs[3].UnitName)+BuildButton(requestedName)};
     world.ta.PrepareOrder_Type=ordertype::BUILD;world.ta.BuildUnitID=static_cast<short>(requestedType);
     world.ta.CircleSelect_Pos1TAx=world.ta.CircleSelect_Pos1TAy=328;
@@ -1514,18 +1515,33 @@ static void TestPreparedNativeBuildWrappersAndExactSelection() {
             assert(world.map[i].occupyingUnitNumber==map[i].occupyingUnitNumber && world.map[i].flags==map[i].flags);
     }
     const char* families[][2]={
-        {"ARMMEX","ARMMOHO"},{"ARMMEX","CORMOHO"},
-        {"CORMEX","CORMAS"},{"ARMMEX","ARMMAS"},
-        {"ARMUWMEX","ARMUWMOHO"},{"ARMUWMEX","CORUWMOHO"},
-        {"CORUWMOHO","CORUWMAS"},{"ARMUWMOHO","ARMUWMAS"}
+        {"ARMMEX","ARMMOHO"},{"ARMMOHO","ARMMAS"},{"ARMMEX","ARMMAS"},
+        {"CORMEX","CORMOHO"},{"CORMOHO","CORMAS"},{"CORMEX","CORMAS"},
+        {"ARMUWMEX","ARMUWMOHO"},{"ARMUWMOHO","ARMUWMAS"},{"ARMUWMEX","ARMUWMAS"},
+        {"CORUWMEX","CORUWMOHO"},{"CORUWMOHO","CORUWMAS"},{"CORUWMEX","CORUWMAS"},
+        {"ARMMEX","CORMOHO"},{"ARMUWMEX","CORUWMOHO"}
     };
+    static_assert(sizeof(families)/sizeof(families[0])==14,"All twelve family/tier paths plus cross-faction cases");
     for(const auto& family:families) {
         World world;SelectPreparedExtractor(world,family[0],family[1]);
-        assert(ProbePreparedExtractorBuild(&world.defs[4],Packed(17,17),0,&world.owner())==1);
+        assert(ProbePreparedExtractorBuild(&world.defs[4],Packed(17,17),1,&world.owner())==1);
         world.ta.MouseMapPos.X=world.ta.MouseMapPos.Y=328;
         unsigned message[3]={0,0,0};DispatchPreparedExtractorBuild(message);
         const auto orders=PreparedOrders(world);assert(orders.size()==2);
         assert(orders.back()->BuildUnitID==4 && orders.back()->Pos.X==328 && orders.back()->Pos.Y==328);
+    }
+    // Reuse the captured ESC human GUI pages as well as the complete family
+    // matrix. A real constructor's own menu authorizes the exact selected type.
+    for(const auto& menu:kRealMenus) {
+        World world;SelectPreparedExtractor(world,PreviousTier(menu.replacement),menu.replacement);
+        Name(world.defs[1],menu.constructor);world.defs[1].GUINum=menu.page+1;
+        buildMenuPages.assign(menu.page+1,"");buildMenuPages[menu.page]=menu.gui;
+        assert(ProbePreparedExtractorBuild(&world.defs[4],Packed(17,17),1,&world.owner())==1);
+        world.ta.MouseMapPos.X=world.ta.MouseMapPos.Y=328;
+        unsigned message[3]={0,0,0};DispatchPreparedExtractorBuild(message);
+        const auto orders=PreparedOrders(world);assert(orders.size()==2 && orders.back()->BuildUnitID==4);
+        buildMenuPages.clear();bool valid=true;
+        assert(!MexUpgrade::ProbePreparedBuild(&world.ta,&world.defs[4],Packed(17,17),1,&world.owner(),valid));
     }
     World world;SelectPreparedExtractor(world);
     assert(ProbePreparedExtractorBuild(&world.defs[4],Packed(17,17),0,&world.owner())==1);

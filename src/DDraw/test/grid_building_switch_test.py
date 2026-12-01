@@ -263,6 +263,8 @@ def main():
         assert ('if (RectangleGestureMessage(' in output) == bool(grid)
         assert ('[BuildRectangle] row-alt-v6' in output) == bool(grid)
         assert ('RefreshRectangleFootprint();' in output) == bool(grid)
+        assert ('bool CTAHook::IsExtractorGridBuild() const' in output) == bool(grid)
+        assert ('&& !IsExtractorGridBuild()' in output) == bool(grid)
         assert ('bool MegaMapControl::UpdateBuildMouse(' in mega) == bool(grid)
         assert ('DrawnMove::Message(' in output) == bool(formations)
         assert ('DrawnMove::Message(' in mega) == bool(formations)

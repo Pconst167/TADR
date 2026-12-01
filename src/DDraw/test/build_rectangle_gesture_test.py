@@ -120,6 +120,7 @@ struct SharedData { int TAProgress = TAInGame; } sharedData;
 static SharedData* DataShare = &sharedData;
 static int testInterfaceType;
 struct Position_Dword { std::uint16_t x_, X, z_, Z, y_, Y; };
+struct UnitDefStruct { float extractsmetal = 0; };
 struct FakeTA {
     Position_Dword MouseMapPos = {};
     int PrepareOrder_Type = ordertype::BUILD;
@@ -128,6 +129,10 @@ struct FakeTA {
     int EyeBallMapXPos = 256, EyeBallMapYPos = 512;
     int MapSizeX = 4096, MapSizeY = 4096;
     int FeatureMapSizeX = 256, FeatureMapSizeY = 264;
+    UnitDefStruct definitions[4];
+    UnitDefStruct* UnitDef = definitions;
+    int BuildUnitID = 1;
+    unsigned UNITINFOCount = 4;
 };
 static int normalConversions, overviewConversions;
 static int GetPosition_Dword(int x, int y, Position_Dword* point) {
@@ -171,6 +176,7 @@ public:
     int FootPrintX = 2, FootPrintY = 3, Spacing = 0, MatrixLength = 0;
     short XMatrix[1000] = {-1}, YMatrix[1000] = {-1};
     int calculations = 0, nativeRectEnabled = 0, nativeRectDisabled = 0, warnings = 0;
+    int hoveredUnit = 0, MouseOverUnit = 0, ringCalculations = 0;
     bool rejectGeometry = false;
     bool throwOnCalculate = false;
     bool throwOnCommit = false;
@@ -183,13 +189,17 @@ public:
         rotationAvailable = false; rotationCycles = rotationTurns = 0;
     }
     bool UpdateRectangleMouse(LPARAM lParam);
+    bool IsExtractorGridBuild() const;
     // GESTURE_DECLARATION
     void EndRectangleGesture(HWND WinProcWnd, bool keepRelease);
     bool SpacingMessage(UINT Msg, WPARAM wParam, LPARAM lParam);
+    void HoverRingMessage();
     void EnableTABuildRect() { ++nativeRectEnabled; }
     void DisableTABuildRect() { ++nativeRectDisabled; }
     short GetFootX() { return 2; }
     short GetFootY() { return 3; }
+    const UnitDefStruct& GetBuildUnit() const { return state.UnitDef[state.BuildUnitID]; }
+    int FindMouseUnit() { return hoveredUnit; }
     void SendText(char*, int) { ++warnings; }
     void CalculateLine() {
         ++calculations;
@@ -200,7 +210,7 @@ public:
         YMatrix[0] = RectangleValid ? StartY : -1;
     }
     void UpdateSpacing();
-    void CalculateRing() {}
+    void CalculateRing() { ++ringCalculations; }
     void WriteDTLine() {
         commits.push_back({StartX,StartY,EndX,EndY,Spacing,WriteLine,RectangleLineMode});
         if (throwOnCommit) throw std::runtime_error("mock native dispatch failure");
@@ -208,6 +218,7 @@ public:
     // OWNERSHIP_METHOD
     bool Dispatch(UINT msg, WPARAM wParam = 0, LPARAM point = 0) {
         // GESTURE_DISPATCH
+        if (msg == WM_MOUSEMOVE && DataShare->TAProgress == TAInGame) HoverRingMessage();
         return SpacingMessage(msg, wParam, point);
     }
 };
@@ -356,6 +367,59 @@ static void TestConfiguredKeyAndNativePassThrough() {
     hook.RingWrite = false;
     assert(!hook.Dispatch(WM_LBUTTONDOWN, MK_LBUTTON, Point(50,120)));
     assert(!hook.WriteLine && hook.commits.empty()); // Menu/invalid start.
+}
+
+static void TestExtractorGridOverridesOnlyExtractorRings() {
+    for (bool overview : {false,true}) for (bool alt : {false,true}) {
+        for (float extraction : {1.0f, 4.0f, 12.0f}) {
+            CTAHook hook; control.overview = overview;
+            hook.state.UnitDef[1].extractsmetal = extraction;
+            hook.hoveredUnit = 17; // Existing mex, on either view.
+            keys[hook.VirtualKeyCode] = true; keys[VK_MENU] = alt;
+            hook.Dispatch(WM_MOUSEMOVE, 0, Point(200,120));
+            assert(!hook.RingWrite && hook.ringCalculations == 0);
+            Begin(hook, overview);
+            assert(!hook.RingWrite);
+            assert(hook.Dispatch(WM_MOUSEWHEEL, WPARAM(120) << 16));
+            assert(hook.Spacing == 1 && hook.commits.empty());
+            keys[VK_LBUTTON] = false;
+            assert(hook.Dispatch(WM_LBUTTONUP, 0, Point(300,240)));
+            assert(hook.commits.size() == 1 && hook.commits[0].lineMode == alt
+                && hook.commits[0].spacing == 1 && hook.ringCalculations == 0);
+            ExpectCleared(hook);
+        }
+
+        CTAHook stale; control.overview = overview;
+        stale.state.UnitDef[1].extractsmetal = 4.0f;
+        stale.RingWrite = true; stale.XMatrix[0] = stale.YMatrix[0] = 111;
+        keys[VK_MENU] = alt;
+        Begin(stale, overview); // A menu change may precede any mouse move.
+        assert(!stale.RingWrite && stale.nativeRectEnabled == 1
+            && stale.nativeRectDisabled == 1 && stale.commits.empty());
+        const short anchoredX = stale.XMatrix[0], anchoredY = stale.YMatrix[0];
+        const int enables = stale.nativeRectEnabled;
+        stale.RingWrite = true; // Stale state must not erase an active grid.
+        stale.Dispatch(WM_KEYDOWN, 'Q');
+        assert(!stale.RingWrite && stale.WriteLine && stale.XMatrix[0] == anchoredX
+            && stale.YMatrix[0] == anchoredY && stale.nativeRectEnabled == enables);
+        keys[VK_LBUTTON] = false;
+        assert(stale.Dispatch(WM_LBUTTONUP, 0, Point(300,240)));
+        assert(stale.commits.size() == 1 && stale.commits[0].lineMode == alt);
+
+        CTAHook ordinary; control.overview = overview;
+        ordinary.hoveredUnit = 17;
+        keys[ordinary.VirtualKeyCode] = true; keys[VK_MENU] = alt;
+        ordinary.Dispatch(WM_MOUSEMOVE, 0, Point(200,120));
+        assert(ordinary.RingWrite && ordinary.ringCalculations == 1);
+        assert(!ordinary.Dispatch(WM_LBUTTONDOWN, MK_LBUTTON, Point(200,120)));
+        assert(ordinary.RingWrite && !ordinary.WriteLine && ordinary.commits.empty());
+    }
+
+    CTAHook invalid;
+    invalid.state.BuildUnitID = 0; assert(!invalid.IsExtractorGridBuild());
+    invalid.state.BuildUnitID = 4; assert(!invalid.IsExtractorGridBuild());
+    invalid.state.BuildUnitID = 1; invalid.state.UnitDef = nullptr;
+    assert(!invalid.IsExtractorGridBuild());
 }
 
 static void TestCancellationBothViews() {
@@ -759,6 +823,7 @@ int main() {
         TestClickMoveClickBothViews();
         TestClickThresholdAndReleaseOnlyMotion();
         TestConfiguredKeyAndNativePassThrough();
+        TestExtractorGridOverridesOnlyExtractorRings();
         TestCancellationBothViews();
         TestAnchoredCancellationBothViews();
         TestAnchoredMapMarginsAndModifiers();
@@ -792,29 +857,36 @@ def main():
     wheel_start = source.index("case WM_MOUSEWHEEL:", source.index("bool CTAHook::Message("))
     wheel_end = source.index("\n\t\t\t\tbreak;", wheel_start) + len("\n\t\t\t\tbreak;")
     wheel = "bool CTAHook::SpacingMessage(UINT Msg, WPARAM wParam, LPARAM lParam) { switch (Msg) {" + source[wheel_start:wheel_end] + "} return false; }"
+    mouse_move = source.index("case WM_MOUSEMOVE:", source.index("bool CTAHook::Message("))
+    ring_signature = "else if((ordertype::BUILD==TAdynmem->PrepareOrder_Type)"
+    ring_branch = extract_method(source[mouse_move:], ring_signature)
+    ring = "void CTAHook::HoverRingMessage() {" + ring_branch.replace("else if", "if", 1) + "}"
     methods = "\n\n".join((
+        extract_method(source, "bool CTAHook::IsExtractorGridBuild() const"),
         extract_method(source, "bool CTAHook::UpdateRectangleMouse(LPARAM lParam)"),
         normalize_finally(extract_method(source, "void CTAHook::EndRectangleGesture(")),
         normalize_finally(extract_method(source, signature)),
         extract_method(source, "void CTAHook::UpdateSpacing()"),
         wheel,
+        ring,
     ))
     harness = HARNESS.replace("// GESTURE_DECLARATION", declaration).replace(
         "// GESTURE_DISPATCH", dispatch).replace("// PRODUCTION_METHODS", methods).replace(
         "// OWNERSHIP_METHOD", ownership)
     with tempfile.TemporaryDirectory(prefix="rectangle-gesture-test-") as temp:
         cpp = Path(temp) / "rectangle_gesture_test.cpp"
-        binary = Path(temp) / "rectangle_gesture_test"
         cpp.write_text(harness)
-        subprocess.run(shlex.split(os.environ.get("CXX", "g++")) + [
-            "-std=c++11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-g",
-            "-DGRID_BUILDING_ENABLE=1",
-            "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-I", str(DDRAW),
-            str(cpp), "-o", str(binary),
-        ], check=True)
         env = os.environ.copy()
         env["ASAN_OPTIONS"] = env.get("ASAN_OPTIONS", "") + ":detect_leaks=0"
-        subprocess.run([str(binary)], check=True, env=env)
+        for mex in (0, 1):
+            binary = Path(temp) / f"rectangle_gesture_test_mex{mex}"
+            subprocess.run(shlex.split(os.environ.get("CXX", "g++")) + [
+                "-std=c++11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-g",
+                "-DGRID_BUILDING_ENABLE=1", f"-DMEX_UPGRADE_ENABLE={mex}",
+                "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-I", str(DDRAW),
+                str(cpp), "-o", str(binary),
+            ], check=True)
+            subprocess.run([str(binary)], check=True, env=env)
 
 
 if __name__ == "__main__":

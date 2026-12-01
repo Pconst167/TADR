@@ -1254,7 +1254,7 @@ bool MexUpgrade::Enabled()
     if (!MyConfig) return false;
     static const bool enabled = [] {
         const bool active = MyConfig->GetIniBool("MexUpgrade", TRUE) != FALSE;
-        if (active) IDDrawSurface::OutptTxt("[MexUpgrade] build=hover-placement-v16");
+        if (active) IDDrawSurface::OutptTxt("[MexUpgrade] build=hover-placement-v17");
         return active;
     }();
     return enabled;

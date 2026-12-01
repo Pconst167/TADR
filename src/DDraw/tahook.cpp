@@ -410,6 +410,14 @@ int SnapToNear(int xyPos[2], int footX, int footY, int R, double mouseMapPosX, d
 }
 
 #if GRID_BUILDING_ENABLE
+bool CTAHook::IsExtractorGridBuild() const
+{
+	return TAdynmem && TAdynmem->PrepareOrder_Type == ordertype::BUILD
+		&& TAdynmem->UnitDef && TAdynmem->BuildUnitID > 0
+		&& static_cast<unsigned>(TAdynmem->BuildUnitID) < TAdynmem->UNITINFOCount
+		&& GetBuildUnit().extractsmetal > 0;
+}
+
 bool CTAHook::UpdateRectangleMouse(LPARAM lParam)
 {
 	const int x = static_cast<short>(LOWORD(lParam));
@@ -460,6 +468,17 @@ bool CTAHook::RectangleGestureMessage(HWND window, UINT Msg, WPARAM wParam, LPAR
 		const bool ownedUp = RectangleMouseDown && Msg == WM_LBUTTONUP;
 		if (RectangleMouseDown || WriteLine) EndRectangleGesture(window, false);
 		return ownedUp;
+	}
+	// Extractor tools use the grid even when hovering an existing building.
+	// A ring from the previously selected tool must not claim the next press.
+	if (RingWrite && IsExtractorGridBuild())
+	{
+		RingWrite = false;
+		if (!WriteLine)
+		{
+			XMatrix[0] = YMatrix[0] = -1;
+			EnableTABuildRect();
+		}
 	}
 	// A cancelled press may have been released outside this window. A new
 	// physical press starts a fresh pair rather than swallowing the next drag.
@@ -967,7 +986,11 @@ bool CTAHook::Message(HWND WinProcWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 					&&(GetAsyncKeyState(VirtualKeyCode)&0x8000)>0)
 				{
 					MouseOverUnit = FindMouseUnit ( );
-					if(MouseOverUnit)
+					if(MouseOverUnit
+#if GRID_BUILDING_ENABLE
+						&& !IsExtractorGridBuild()
+#endif
+						)
 					{
 						CalculateRing();
 						RingWrite = true;
