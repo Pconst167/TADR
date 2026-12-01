@@ -15,6 +15,7 @@
 #include "SmallMapViewport.h"
 #if MEX_UPGRADE_ENABLE
 #include "MexUpgrade.h"
+#include "cincome.h"
 #if USEMEGAMAP
 #include "GUIExpand.h"
 #include "fullscreenminimap.h"
@@ -1349,13 +1350,62 @@ namespace
         return clip.left <= clip.right && clip.top <= clip.bottom;
     }
 
-    void MexPreviewFootprint(OFFSCREEN* surface, const RECT& clip,
+    bool MexPreviewContains(const RECT& rect, int x, int y)
+    {
+        return rect.left <= rect.right && rect.top <= rect.bottom
+            && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    }
+
+    bool MexPreviewCovered(const RECT (&excluded)[2], int x, int y)
+    {
+        return MexPreviewContains(excluded[0], x, y) || MexPreviewContains(excluded[1], x, y);
+    }
+
+    void MexPreviewDiagnostic(const TAdynmemStruct* ta, bool megamap, int type,
+        bool valid, const char* reason, const OFFSCREEN* surface, const RECT& clip,
+        int cx = 0, int cy = 0, unsigned writes = 0, int modelWidth = 0, int modelHeight = 0)
+    {
+        struct State
+        {
+            const TAdynmemStruct* world = nullptr;
+            int tick = -1, type = -1;
+            const char* reason = nullptr;
+            bool valid = false;
+            unsigned at = 0;
+        };
+        static State states[2];
+        State& state = states[megamap ? 1 : 0];
+        if (state.world != ta || (ta && ta->GameTime < state.tick)) state = State();
+        if (state.reason && state.type == type && state.valid == valid
+            && std::strcmp(state.reason, reason) == 0) return;
+        const unsigned now = GetTickCount();
+        const bool firstDraw = std::strcmp(reason, "drawn") == 0
+            && (!state.reason || std::strcmp(state.reason, "drawn") != 0);
+        // At most one changed suppression per second. The first real draw can
+        // report immediately, even when a preceding no-target state was logged.
+        if (state.reason && now - state.at < 1000 && !firstDraw) return;
+        state.world = ta; state.tick = ta ? ta->GameTime : -1;
+        state.type = type; state.valid = valid; state.reason = reason; state.at = now;
+        IDDrawSurface::OutptFmtTxt("[MexUpgradePreview] pass=%s state=%s type=%d valid=%d "
+            "surface=%dx%d pitch=%d pixels=%p clip=%ld,%ld,%ld,%ld screen=%d,%d model=%dx%d writes=%u",
+            megamap ? "megamap" : "battlefield", reason, type, valid ? 1 : 0,
+            surface ? surface->Width : 0, surface ? surface->Height : 0,
+            surface ? surface->lPitch : 0, surface ? surface->lpSurface : nullptr,
+            clip.left, clip.top, clip.right, clip.bottom, cx, cy, modelWidth, modelHeight, writes);
+    }
+
+    unsigned MexPreviewFootprint(OFFSCREEN* surface, const RECT& clip, const RECT (&excluded)[2],
         int left, int top, int right, int bottom, unsigned char color)
     {
+        unsigned writes = 0;
         auto* pixels = static_cast<unsigned char*>(surface->lpSurface);
         const auto put = [&](int x, int y) {
-            if (x >= clip.left && x <= clip.right && y >= clip.top && y <= clip.bottom)
+            if (x >= clip.left && x <= clip.right && y >= clip.top && y <= clip.bottom
+                && !MexPreviewCovered(excluded, x, y))
+            {
                 pixels[static_cast<size_t>(y) * surface->lPitch + x] = color;
+                ++writes;
+            }
         };
         for (int x = (std::max)(left, static_cast<int>(clip.left));
             x <= (std::min)(right, static_cast<int>(clip.right)); ++x)
@@ -1367,6 +1417,7 @@ namespace
         {
             put(left, y); put(right, y);
         }
+        return writes;
     }
 }
 
@@ -1374,15 +1425,16 @@ void CBuildGhost::RenderMexUpgradePreview(OFFSCREEN* surface, bool megamap)
 {
     TAdynmemStruct* ta = GetTA();
     RECT clip = {};
-    if (!ta || !DataShare || DataShare->TAProgress != TAInGame || DataShare->PlayingDemo
-        || !MexPreviewClip(surface, clip)) return;
-    // Native modal panels are composited after the battlefield pass, but may
-    // already be present in the megamap surface. Do not paint over either.
-    const auto* gui = ta->desktopGUI.TheActive_GUIMEM;
-    if (gui && gui->per_active && gui->ControlsAry) return;
-    RECT dialogRect = {};
-    if (LocalShare && LocalShare->Dialog
-        && static_cast<Dialog*>(LocalShare->Dialog)->IsShow(&dialogRect)) return;
+    if (!ta || !DataShare || DataShare->TAProgress != TAInGame || DataShare->PlayingDemo)
+    {
+        MexUpgrade::ClearPreview();
+        return;
+    }
+    if (!MexPreviewClip(surface, clip))
+    {
+        MexPreviewDiagnostic(ta, megamap, 0, false, "surface", surface, clip);
+        return;
+    }
 
 #if USEMEGAMAP
     auto* controller = GUIExpander && GUIExpander->myMinimap
@@ -1392,8 +1444,58 @@ void CBuildGhost::RenderMexUpgradePreview(OFFSCREEN* surface, bool megamap)
     const bool showingMegamap = false;
 #endif
     if (megamap != showingMegamap) return;
+    int mouseX = ta->CurtMousePostion.x, mouseY = ta->CurtMousePostion.y;
+#if USEMEGAMAP
+    if (megamap)
+    {
+        // The megamap consumes mouse messages and maintains its own pointer;
+        // TA's last normal-map coordinates can still name the left sidebar.
+        mouseX = controller->PubCursorX;
+        mouseY = controller->PubCursorY;
+        if (mouseX < 0 || mouseY < 0)
+        {
+            MexUpgrade::ClearPreview();
+            MexPreviewDiagnostic(ta, megamap, 0, false, "outside", surface, clip);
+            return;
+        }
+    }
+#endif
+    // per_active names a previous GUI layer, not a modal flag. A selected
+    // constructor can have a normal build/order sidebar with this link set.
+    // Exclude only the actual panel's pixels instead of hiding the whole map.
+    RECT excluded[2] = {{0, 0, -1, -1}, {0, 0, -1, -1}};
+    const auto* gui = ta->desktopGUI.TheActive_GUIMEM;
+    if (gui && gui->per_active && gui->ControlsAry)
+    {
+        const auto& panel = gui->ControlsAry[0];
+        if (panel.width > 0 && panel.height > 0)
+            excluded[0] = {panel.xpos, panel.ypos,
+                static_cast<long>(panel.xpos) + panel.width - 1,
+                static_cast<long>(panel.ypos) + panel.height - 1};
+    }
+    if (LocalShare && LocalShare->Dialog)
+    {
+        RECT dialogRect = {};
+        if (static_cast<Dialog*>(LocalShare->Dialog)->IsShow(&dialogRect)) excluded[1] = dialogRect;
+    }
+    // Income panels are composited after both map passes. Their hit test is
+    // still needed here so a stale map target cannot activate through the UI.
+    const bool overIncome = LocalShare && LocalShare->Income
+        && static_cast<CIncome*>(LocalShare->Income)->IsPointOver(
+            mouseX, mouseY);
+    if (MexPreviewCovered(excluded, mouseX, mouseY) || overIncome)
+    {
+        MexUpgrade::ClearPreview();
+        MexPreviewDiagnostic(ta, megamap, 0, false, overIncome ? "income" : "panel", surface, clip);
+        return;
+    }
     MexUpgrade::Preview preview;
-    if (!MexUpgrade::GetPreview(ta, preview) || preview.type <= 0
+    if (!MexUpgrade::GetPreview(ta, preview))
+    {
+        MexPreviewDiagnostic(ta, megamap, 0, false, "no-target", surface, clip);
+        return;
+    }
+    if (preview.type <= 0
         || static_cast<unsigned>(preview.type) >= ta->UNITINFOCount || !ta->UnitDef
         || preview.x < 0 || preview.x > 65535 || preview.y < 0 || preview.y > 65535
         || preview.z < 0 || preview.z > 65535) return;
@@ -1406,14 +1508,23 @@ void CBuildGhost::RenderMexUpgradePreview(OFFSCREEN* surface, bool megamap)
 #if USEMEGAMAP
     if (megamap)
     {
-        if (!controller->IsInMap() || ta->FeatureMapSizeX <= 2 || ta->FeatureMapSizeY <= 8) return;
+        if (!controller->IsInMap() || ta->FeatureMapSizeX <= 2 || ta->FeatureMapSizeY <= 8)
+        {
+            MexUpgrade::ClearPreview();
+            MexPreviewDiagnostic(ta, megamap, preview.type, preview.valid, "outside", surface, clip);
+            return;
+        }
         Position_Dword point = {};
         point.X = static_cast<unsigned short>(preview.x);
         point.Y = static_cast<unsigned short>(preview.y);
         point.Z = static_cast<unsigned short>(preview.z);
         POINT screen = {};
         RECT mapClip = {};
-        if (!controller->CursorScreenPoint(&screen, &mapClip, point)) return;
+        if (!controller->CursorScreenPoint(&screen, &mapClip, point))
+        {
+            MexPreviewDiagnostic(ta, megamap, preview.type, preview.valid, "projection", surface, clip);
+            return;
+        }
         cx = screen.x; cy = screen.y;
         scaleX = static_cast<double>(mapClip.right - mapClip.left + 1)
             / (static_cast<double>(ta->FeatureMapSizeX - 2) * 16);
@@ -1428,8 +1539,12 @@ void CBuildGhost::RenderMexUpgradePreview(OFFSCREEN* surface, bool megamap)
 #endif
     {
         const RECT& game = ta->GameSreen_Rect;
-        if (ta->CurtMousePostion.x < game.left || ta->CurtMousePostion.x > game.right
-            || ta->CurtMousePostion.y < game.top || ta->CurtMousePostion.y > game.bottom) return;
+        if (mouseX < game.left || mouseX > game.right || mouseY < game.top || mouseY > game.bottom)
+        {
+            MexUpgrade::ClearPreview();
+            MexPreviewDiagnostic(ta, megamap, preview.type, preview.valid, "outside", surface, clip);
+            return;
+        }
         const auto mapClip = SmallMapViewport::MapClip(
             {static_cast<int>(game.left), static_cast<int>(game.top),
                 static_cast<int>(game.right + 1), static_cast<int>(game.bottom + 1)},
@@ -1448,6 +1563,7 @@ void CBuildGhost::RenderMexUpgradePreview(OFFSCREEN* surface, bool megamap)
     const int footprintLeft = cx - halfX, footprintTop = cy - halfY;
     const int footprintRight = cx + halfX, footprintBottom = cy + halfY;
 
+    unsigned writes = 0;
     const BuildGhostPreviewStyle style = GetBuildGhostPreviewStyle();
     const NanoframeSprite3D* sprite = style == BuildGhostPreviewStyle::Disabled
         ? nullptr : GetNanoframeSprite3D(static_cast<unsigned>(preview.type), 0);
@@ -1495,6 +1611,7 @@ void CBuildGhost::RenderMexUpgradePreview(OFFSCREEN* surface, bool megamap)
                 const size_t sourceY = static_cast<size_t>(y - top) * height / destinationHeight;
                 for (int x = firstX; x <= lastX; ++x)
                 {
+                    if (MexPreviewCovered(excluded, x, y)) continue;
                     const size_t sourceX = static_cast<size_t>(x - left) * width / destinationWidth;
                     const size_t index = sourceY * width + sourceX;
                     const int z = sprite->zCoord[index];
@@ -1508,14 +1625,19 @@ void CBuildGhost::RenderMexUpgradePreview(OFFSCREEN* surface, bool megamap)
                     }
                     if (sprite->edgePixels[index] != sprite->frame.ColorKey) color = edge;
                     if (color != sprite->frame.ColorKey)
+                    {
                         pixels[static_cast<size_t>(y) * surface->lPitch + x] = color;
+                        ++writes;
+                    }
                 }
             }
         }
     }
     // Keep the true footprint visible above the model, including when the
     // model preview is disabled or a particular unit has no preview object.
-    MexPreviewFootprint(surface, clip, footprintLeft, footprintTop,
+    writes += MexPreviewFootprint(surface, clip, excluded, footprintLeft, footprintTop,
         footprintRight, footprintBottom, preview.valid ? 234 : 214);
+    MexPreviewDiagnostic(ta, megamap, preview.type, preview.valid, writes ? "drawn" : "clipped",
+        surface, clip, cx, cy, writes, sprite ? sprite->frame.Width : 0, sprite ? sprite->frame.Height : 0);
 }
 #endif

@@ -7,7 +7,7 @@ the other five profiles explicitly set all seven to `0`.
 | Define | Player behavior |
 | --- | --- |
 | `DRAWN_MOVE_FORMATIONS_ENABLE` | Hold Alt and draw a movement line or curve; Shift+Alt queues it. Green footprints preview destinations. |
-| `MEX_UPGRADE_ENABLE` | Preview and replace an owned extractor with the highest buildable tier, including T1 → T3. Clear own blocking buildings; Shift queues/cancels the group. |
+| `MEX_UPGRADE_ENABLE` | Hover an owned extractor, position its nanoframe with the mouse, and click once. Highest buildable tier includes T1 → T3; own blocking buildings are cleared. |
 | `GRID_BUILDING_ENABLE` | Hold the configured Autoclick Key and click–move–click, or drag and release, to place a filled grid. Wheel adjusts spacing; Alt restores arbitrary-angle rows. |
 | `PREPEND_ORDERS_ENABLE` | Hold Ctrl+Shift while issuing an order to interrupt now and resume the previous queue afterward. Idle units accept a normal queued order. |
 | `ALLIED_CURSORS_ENABLE` | Show compatible allies' cursor positions as smoothed, translucent spots with names on the battlefield and megamap. |
@@ -27,9 +27,10 @@ Formations, grid placement and extractor interactions work on both the normal
 map and megamap. Extractor upgrades cover ARM and CORE land/underwater
 T1 → T2 → T3 and direct T1 → T3, using each constructor's actual build menu
 and its own faction even after gifting/capture. A nanoframe and green/red
-footprint preview the replacement. Placement keeps the original extraction
-cells covered, preferring clear offsets and otherwise reclaiming only the
-player's own blocking buildings before replacing the extractor.
+footprint preview the replacement. The nanoframe follows the pointer on the
+normal build grid. Only the exact chosen footprint is checked and cleared, allowing partial overlap and multiple
+extractor positions around large metal patches. Only the player's own blocking
+buildings inside that footprint are reclaimed.
 Construction, movement, production and queued orders use TA's native commands.
 
 Cursor sharing negotiates capability before sending the unchanged 65-byte

@@ -18,6 +18,7 @@ namespace MexUpgrade
     bool Enabled();
     bool CheckingSite();
     void OnGameTeardown();
+    void ClearPreview();
     bool GetPreview(TAdynmemStruct* ta, Preview& preview);
     void DrawFeedback(TAdynmemStruct* ta, _OFFSCREEN* surface);
     bool IsQueuedBuild(const TAdynmemStruct* ta, const UnitStruct* constructor, const UnitOrdersStruct* preceding);

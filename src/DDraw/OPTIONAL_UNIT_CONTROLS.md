@@ -32,8 +32,10 @@ Shift+Alt appends formations; Alt alone replaces current movement orders.
 Ordinary Shift selection and queued movement retain their original controls.
 This feature does not draw temporary movement lines or arrows after an order.
 
-Hover an owned extractor with a compatible constructor to preview the new
-extractor's nanoframe and footprint. Click normally to issue the upgrade. The
+Hover an owned extractor with a compatible constructor to activate the new
+extractor's nanoframe and footprint. Move the pointer around the nearby extractor
+area to choose an exact snapped position, then click once to issue it. The
+preview follows the pointer instead of moving itself to a centered/free site. The
 highest stronger tier in the constructor's actual human build menu is used,
 including direct T1 → T3 upgrades. ARM and CORE land/underwater families are
 supported. A gifted or captured constructor uses its own unit definition's
@@ -42,13 +44,19 @@ and vice versa. Vehicle, kbot, air, hover and naval constructors are eligible
 when their menus contain the replacement; the owner's faction and separate AI
 construction list do not decide what it can build.
 
-Placement keeps the original extraction cells covered. It prefers aligned
-footprints that avoid removing nearby buildings; if clearance is necessary,
-only locally owned, reclaimable stationary buildings may be removed. Those
-buildings are reclaimed first, then the clicked extractor, then the new one is
-built at the previewed position. Enemy/allied buildings, mobile units, invalid
+The footprint under the pointer is the footprint that will be built. It may
+cover only part of an old extractor or several closely packed extractors on a
+large metal patch. This allows separate, non-overlapping replacement positions
+around the same patch. While the preview overlaps an eligible owned extractor,
+it stays active when the pointer leaves that extractor's visible model; moving
+away from the extractor area restores normal controls.
+
+Only owned, reclaimable stationary buildings intersecting the chosen footprint
+are cleared. No building outside that footprint is reclaimed just because it
+originally activated the preview. Clearance runs first, then the anchor
+extractor, then the new build. Enemy/allied buildings, mobile units, invalid
 terrain, slope and water-depth failures still prevent placement. A green
-footprint means the complete plan is possible; a red footprint means it is not.
+footprint means the plan is possible; a red footprint means it is not.
 The stock pointer is retained, without custom arrow/X icons. Nanoframe styling
 uses the existing NanoframePreview preference; disabling models still leaves
 the footprint visible.

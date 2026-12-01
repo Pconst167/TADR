@@ -53,12 +53,15 @@ static void TestManualAndSharedBlockerOrdersAreIndependent() {
         assert(builder.UnitOrders==manual && !manual->NextOrder);
     }
     {
-        World world;auto plan=TwoBlockerPlan(world);auto& builder=world.units[1];
-        plan.clearance.resize(1); // A shared windmill prerequisite.
-        world.units[5]=world.old();world.units[5].UnitInGameIndex=5;
-        world.units[5].YGridPos=25;world.units[5].YPos=440;
-        Upgrade second=plan;second.target=&world.units[5];second.buildPos.Y=440;
+        World world;auto& builder=world.units[1];
+        // A wide windmill straddles two adjacent non-overlapping upgrade footprints.
+        PutBuilding(world,3,23,17,3,1);
+        auto plan=world.candidate();assert(PrepareUpgrade(world.ta,plan,false) && plan.clearance.size()==1);
         assert(QueueUpgrade(world.ta,plan,UpgradeActions(builder),false));
+        PutExtractor(world,5,26,18);
+        Aim(world,440,328,5);auto second=world.candidate();
+        assert(PrepareUpgrade(world.ta,second,false) && second.clearance.size()==1);
+        assert(second.clearance[0]==plan.clearance[0]);
         assert(QueueUpgrade(world.ta,second,UpgradeActions(builder),true));
         auto orders=QueueNodes(builder);assert(orders.size()==6);
         assert(orders[0]->AttackTargat==orders[3]->AttackTargat && orders[0]!=orders[3]);
@@ -127,6 +130,47 @@ static void TestRestoredClearanceAndExplicitTeardown() {
     assert(QueueNodes(builder)==saved && nativeSends==sends && removedOrders==removals);
     MexUpgrade::OnGameTeardown(); // Idempotent; no native queue or freed-memory access.
 }
+
+static void TestNoOffFootprintReclaimCanBeQueued() {
+    for(bool changeAnchor:{false,true}) {
+        World world;auto plan=TwoBlockerPlan(world);auto& builder=world.units[1];
+        if(changeAnchor) {
+            PutExtractor(world,6,3,3);plan.target=&world.units[6];
+        } else {
+            PutBuilding(world,7,3,3);plan.clearance.push_back(&world.units[7]);
+        }
+        const int sends=nativeSends;
+        assert(!QueueUpgrade(world.ta,plan,UpgradeActions(builder),false));
+        assert(nativeSends==sends && !builder.UnitOrders);
+    }
+}
+static void TestShiftCancelAfterOldExtractorDisappears() {
+    World world;auto& builder=world.units[1];MexUpgrade::Preview preview;
+    Aim(world,328,328,2);assert(MexUpgrade::GetPreview(&world.ta,preview));
+    _MOUSEEVENT click;assert(MexUpgrade::TryCommand(&world.ta,&click));
+    auto* reclaim=builder.UnitOrders;auto* build=reclaim->NextOrder;
+    assert(build && build->BuildUnitID==3);Remove(&builder,reclaim);
+    world.old().UnitID=0;world.old().UnitSelected=0;
+    for(auto& tile:world.map)if(tile.occupyingUnitNumber==2)tile.occupyingUnitNumber=0;
+    Aim(world,build->Pos.X,build->Pos.Y);world.ta.MouseMapPos.Z=build->Pos.Z;
+    assert(!MexUpgrade::GetPreview(&world.ta,preview));
+    assert(MexUpgrade::IsQueuedBuild(&world.ta,&builder,nullptr));
+    const int sends=nativeSends;click.fwKeys=MK_SHIFT;
+    assert(MexUpgrade::TryCommand(&world.ta,&click));
+    assert(!builder.UnitOrders && nativeSends==sends && upgradeBatches.empty());
+}
+
+static void TestRestoredBuildProtectedAfterOldExtractorGone() {
+    World world;auto plan=TwoBlockerPlan(world);auto& builder=world.units[1];
+    assert(QueueUpgrade(world.ta,plan,UpgradeActions(builder),false));
+    auto nodes=QueueNodes(builder);assert(nodes.size()==4);
+    nodes[2]->AttackTargat=nullptr;
+    world.old().UnitID=0;world.old().UnitSelected=0;
+    upgradeBatches.clear(); // Simulate a restored queue with no local metadata.
+    const int before=nativeSends, removals=removedOrders;
+    assert(MexUpgrade::IsQueuedBuild(&world.ta,&builder,nodes[2]));
+    assert(QueueNodes(builder)==nodes && nativeSends==before && removedOrders==removals);
+}
 static void TestFocusedClearanceQueues() {
     TestClearanceBatchOrderAndCancellation();
     TestManualAndSharedBlockerOrdersAreIndependent();
@@ -134,6 +178,9 @@ static void TestFocusedClearanceQueues() {
     TestQueueIdentityLifecycleAndBounds();
     TestUrgentSharedTargetCannotTogglePreviousOrder();
     TestRestoredClearanceAndExplicitTeardown();
+    TestRestoredBuildProtectedAfterOldExtractorGone();
+    TestNoOffFootprintReclaimCanBeQueued();
+    TestShiftCancelAfterOldExtractorDisappears();
     std::cout<<"Clearance batches: ordering, shared/manual nodes, rollback and lifecycle passed\n";
 }
 '''

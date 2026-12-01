@@ -1,7 +1,7 @@
-name: Test mex nanoframe and clearance
+name: Test mex hover placement
 on:
   push:
-    branches: ['feature/mex-preview-clearance-test']
+    branches: ['feature/mex-hover-position-test']
 permissions:
   contents: read
 jobs:
@@ -101,7 +101,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows 7 imports failed' }
       - uses: actions/upload-artifact@v4
         with:
-          name: mex-preview-${{ matrix.name }}
+          name: mex-hover-${{ matrix.name }}
           path: |
             src/DDraw/Public/tdraw.dll
             src/DDraw/Public/tdraw.map

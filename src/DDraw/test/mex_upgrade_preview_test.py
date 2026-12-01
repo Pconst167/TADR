@@ -30,9 +30,12 @@ STUBS = r'''
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <string>
 #include <vector>
 #include "SmallMapViewport.h"
 #include "MexUpgrade.h"
@@ -52,7 +55,8 @@ struct _OFFSCREEN {
     RECT ScreenRect={2,2,97,77};
 };
 using OFFSCREEN = _OFFSCREEN;
-struct GUIMEM { GUIMEM* per_active=nullptr; void* ControlsAry=nullptr; };
+struct Panel { int xpos=0,ypos=0,width=0,height=0; };
+struct GUIMEM { GUIMEM* per_active=nullptr; Panel* ControlsAry=nullptr; };
 struct PlayerInfoStruct { unsigned char PlayerLogoColor=0; };
 struct Player { PlayerInfoStruct* PlayerInfo=nullptr; };
 struct UnitDefStruct { short FootX=2,FootY=2; };
@@ -76,9 +80,14 @@ TAdynmemStruct* GetTA() { return currentWorld; }
 struct Shared { int TAProgress=TAInGame; bool PlayingDemo=false; } shared;
 Shared* DataShare=&shared;
 bool dialogVisible=false;
-struct Dialog { bool IsShow(RECT*) { return dialogVisible; } } dialog;
+RECT dialogRect={20,20,60,60};
+struct Dialog { bool IsShow(RECT* rect) { *rect=dialogRect;return dialogVisible; } } dialog;
 struct CTAHook { void DrawBuildOverlays() {} } nativeOverlays;
-struct Local { void* Dialog=&dialog; void* TAHook=&nativeOverlays; } local;
+RECT incomeRect={0,0,-1,-1};
+struct CIncome {
+    bool IsPointOver(int x,int y) { return x>=incomeRect.left&&x<incomeRect.right&&y>=incomeRect.top&&y<incomeRect.bottom; }
+} income;
+struct Local { void* Dialog=&dialog; void* TAHook=&nativeOverlays; void* Income=&income; } local;
 Local* LocalShare=&local;
 namespace TeamColorNanolathe {
     bool IsEnabled() { return false; }
@@ -87,10 +96,21 @@ namespace TeamColorNanolathe {
 enum class BuildGhostPreviewStyle { Disabled, Wireframe, Fill };
 BuildGhostPreviewStyle style=BuildGhostPreviewStyle::Fill;
 BuildGhostPreviewStyle GetBuildGhostPreviewStyle() { return style; }
-int plans=0,cacheReads=0,normalGhosts=0,feedbackCalls=0;
+int plans=0,cacheReads=0,normalGhosts=0,feedbackCalls=0,clearCalls=0;
+unsigned diagnosticClock=2000;
+unsigned GetTickCount() { return diagnosticClock; }
+std::vector<std::string> diagnostics;
+struct IDDrawSurface {
+    static void OutptFmtTxt(const char* format,...) {
+        char text[1024];va_list args;va_start(args,format);
+        std::vsnprintf(text,sizeof(text),format,args);va_end(args);
+        diagnostics.emplace_back(text);
+    }
+};
 bool eligible=true,haveModel=true;
 MexUpgrade::Preview requested={1,40,40,0,true};
 namespace MexUpgrade {
+    void ClearPreview() { ++clearCalls; }
     bool GetPreview(TAdynmemStruct* ta, Preview& out) {
         assert(ta==currentWorld); ++plans; out=requested; return eligible;
     }
@@ -100,6 +120,7 @@ struct MegaMapControl {
     TAdynmemStruct* TAmainStruct_Ptr=&world;
     RECT MegaMapScreen={10,10,74,74};
     bool visible=false,inMap=true;
+    int PubCursorX=40,PubCursorY=40;
     bool IsBliting() { return visible; }
     bool IsInMap() { return inMap; }
     void TAPos2ScreenPos(POINT* p,unsigned x,unsigned y,unsigned z) {
@@ -181,9 +202,9 @@ void Reset() {
     world=TAdynmemStruct();currentWorld=&world; control.TAmainStruct_Ptr=&world;
     static UnitDefStruct defs[4];world.UnitDef=defs;
     shared=Shared();DataShare=&shared;LocalShare=&local;GUIExpander=&expanded;
-    control.visible=false;control.inMap=true;dialogVisible=false;
+    control.visible=false;control.inMap=true;control.PubCursorX=control.PubCursorY=40;dialogVisible=false;dialogRect={20,20,60,60};incomeRect={0,0,-1,-1};
     style=BuildGhostPreviewStyle::Fill;requested={1,40,40,0,true};eligible=true;haveModel=true;
-    plans=cacheReads=normalGhosts=feedbackCalls=0;g_previewDisabled=false;views={};operations.clear();
+    plans=cacheReads=normalGhosts=feedbackCalls=clearCalls=0;g_previewDisabled=false;views={};operations.clear();diagnosticClock+=2000;diagnostics.clear();
 }
 '''
 
@@ -223,8 +244,8 @@ int main() {
     world.EyeBallMapXPos=0;requested.z=12;clear();
     CBuildGhost::GetInstance()->RenderMexUpgradePreview(&off);assert(pixels[34*pitch+40]!=50);
     requested.z=0;
-    for(int gate=0;gate<8;++gate) {
-        Reset();clear();GUIMEM previous,popup;popup.per_active=&previous;popup.ControlsAry=&popup;
+    for(int gate=0;gate<9;++gate) {
+        Reset();clear();GUIMEM previous,popup;Panel panel={20,20,40,40};popup.per_active=&previous;popup.ControlsAry=&panel;
         switch(gate){
           case 0:shared.TAProgress=1;break;
           case 1:shared.PlayingDemo=true;break;
@@ -234,17 +255,56 @@ int main() {
           case 5:world.CurtMousePostion.x=101;break;
           case 6:requested.type=99;break;
           case 7:off.lPitch=0;break;
+          case 8:incomeRect={20,20,60,60};break;
         }
         CBuildGhost::GetInstance()->RenderMexUpgradePreview(&off);assert(count()==0);off.lPitch=pitch;
     }
+    // Real selected-constructor GUI layers can link a previous orders panel.
+    // A populated left sidebar must not suppress hover previews on the map.
+    Reset();
+    std::vector<unsigned char> widePixels(272*96,50);
+    OFFSCREEN wide;wide.Width=256;wide.Height=96;wide.lPitch=272;
+    wide.lpSurface=widePixels.data();wide.ScreenRect={0,0,255,95};
+    world.GameSreen_Rect={128,0,255,95};world.CurtMousePostion={168,40};
+    GUIMEM previous,sidebar;Panel sidebarPanel={0,0,128,96};
+    sidebar.per_active=&previous;sidebar.ControlsAry=&sidebarPanel;world.desktopGUI.TheActive_GUIMEM=&sidebar;
+    CBuildGhost::GetInstance()->RenderMexUpgradePreview(&wide);
+    assert(widePixels[40*272+168]!=50&&widePixels[24*272+152]==234&&clearCalls==0&&plans==1);
+    for(int y=0;y<96;++y)for(int x=0;x<128;++x)assert(widePixels[y*272+x]==50);
+    assert(!diagnostics.empty()&&diagnostics.back().find("state=drawn")!=std::string::npos);
+    assert(diagnostics.back().find("pixels=")!=std::string::npos&&diagnostics.back().find("writes=")!=std::string::npos);
+    const size_t logged=diagnostics.size();
+    for(int i=0;i<50;++i)CBuildGhost::GetInstance()->RenderMexUpgradePreview(&wide);
+    assert(diagnostics.size()==logged); // A stable hover never logs each frame.
+    // A popup overlapping only part of the model excludes only those pixels.
+    Reset();clear();Panel popupPanel={36,36,4,8};GUIMEM popup;
+    popup.per_active=&previous;popup.ControlsAry=&popupPanel;world.desktopGUI.TheActive_GUIMEM=&popup;
+    world.CurtMousePostion={50,50};CBuildGhost::GetInstance()->RenderMexUpgradePreview(&off);
+    assert(pixels[40*pitch+40]!=50&&pixels[40*pitch+38]==50&&clearCalls==0);
+    for(int y=36;y<44;++y)for(int x=36;x<40;++x)assert(pixels[y*pitch+x]==50);
+    clear();world.CurtMousePostion={38,40};CBuildGhost::GetInstance()->RenderMexUpgradePreview(&off);
+    assert(count()==0&&clearCalls==1);
+    Reset();clear();dialogVisible=true;dialogRect={36,36,39,43};world.CurtMousePostion={50,50};
+    CBuildGhost::GetInstance()->RenderMexUpgradePreview(&off);
+    assert(pixels[40*pitch+40]!=50&&pixels[40*pitch+38]==50&&clearCalls==0);
     Reset();clear();Registers registers={reinterpret_cast<std::uintptr_t>(&off)-0x34};
     assert(BuildRectAfterHookProc(&registers)==0);
     assert(feedbackCalls==1&&normalGhosts==1&&pixels[40*pitch+40]!=50);
 #if USEMEGAMAP
     Reset();control.visible=true;clear();
-    CBuildGhost::GetInstance()->RenderMexUpgradePreview(&off);assert(count()==0);
+    CBuildGhost::GetInstance()->RenderMexUpgradePreview(&off);assert(count()==0&&clearCalls==0);
     CBuildGhost::GetInstance()->RenderMexUpgradePreview(&off,true);
     assert(pixels[22*pitch+22]==234&&pixels[30*pitch+30]!=50);
+    // Megamap input consumes WM_MOUSEMOVE; native coordinates may still point
+    // into the previous sidebar even though its live pointer is over the map.
+    Panel staleSidebarPanel={0,0,10,80};GUIMEM staleSidebar;
+    staleSidebar.per_active=&previous;staleSidebar.ControlsAry=&staleSidebarPanel;
+    world.desktopGUI.TheActive_GUIMEM=&staleSidebar;world.CurtMousePostion={0,0};
+    clear();CBuildGhost::GetInstance()->RenderMexUpgradePreview(&off,true);
+    assert(pixels[30*pitch+30]!=50&&clearCalls==0);
+    control.PubCursorX=-1;clear();CBuildGhost::GetInstance()->RenderMexUpgradePreview(&off,true);
+    assert(count()==0&&clearCalls==1);
+    control.PubCursorX=40;clearCalls=0;world.desktopGUI.TheActive_GUIMEM=nullptr;
     // Anisotropic map extent controls projection scale, not normal camera zoom.
     world.FeatureMapSizeY=24;clear();CBuildGhost::GetInstance()->RenderMexUpgradePreview(&off,true);
     assert(pixels[26*pitch+22]==234);world.FeatureMapSizeY=16;

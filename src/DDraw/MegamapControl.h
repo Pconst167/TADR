@@ -33,7 +33,7 @@ public:
 	bool Message(HWND WinProcWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 	void RefreshMouseHover (void);
 
-#if ALLIED_CURSORS_ENABLE
+#if ALLIED_CURSORS_ENABLE || MEX_UPGRADE_ENABLE
     // Passive projection: never moves the visible pointer or issues commands.
     bool CursorGroundPoint(Position_Dword* point, int screenX, int screenY);
 #endif

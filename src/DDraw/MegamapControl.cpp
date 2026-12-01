@@ -622,7 +622,7 @@ bool MegaMapControl::Message(HWND WinProcWnd, UINT Msg, WPARAM wParam, LPARAM lP
 	return FALSE;
 }
 
-#if ALLIED_CURSORS_ENABLE
+#if ALLIED_CURSORS_ENABLE || MEX_UPGRADE_ENABLE
 bool MegaMapControl::CursorGroundPoint(Position_Dword* point, int x, int y)
 {
     if (!point || !TAmainStruct_Ptr || !IsBliting() || !CheckInControl(x,y) || !CheckInMap(x,y)) return false;
