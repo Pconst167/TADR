@@ -56,6 +56,7 @@ using namespace std;
 
 #include "LimitCrack.h"
 #include "TAConfig.h"
+#include "ShootAllHotkey.h"
 #include "Profiler.h"
 
 //---------------------------------------------------------------------------
@@ -1309,6 +1310,7 @@ LRESULT CALLBACK _WinProc(HWND WinProcWnd, UINT Msg, WPARAM wParam, LPARAM lPara
     __try
 	{
 		UpdateTAProcess ( );
+		if (ShootAllHotkey::OwnedMessage(Msg, wParam, lParam)) return 0;
 #if TA_HOOK_ENABLE
 		// The owner of a build press must see release/cancellation before
 		// dialogs or the whiteboard can consume the matching input.
@@ -1376,6 +1378,10 @@ LRESULT CALLBACK _WinProc(HWND WinProcWnd, UINT Msg, WPARAM wParam, LPARAM lPara
 		if((NULL!=LocalShare->Whiteboard)
 			&&(((AlliesWhiteboard*)LocalShare->Whiteboard)->Message(WinProcWnd, Msg, wParam, lParam)))
 			return 0;
+
+#if SHOOTALL_HOTKEY_ENABLE
+        if (ShootAllHotkey::Message(WinProcWnd, Msg, wParam, lParam)) return 0;
+#endif
 
 #if PREPEND_ORDERS_ENABLE
         if (PrependOrders::KeyMessage(Msg, wParam)) return 0;

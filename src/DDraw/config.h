@@ -41,6 +41,12 @@
 
 #include "OptionalUnitControls.h"
 
+#ifndef SHOOTALL_HOTKEY_ENABLE
+#error "Each mod config must define SHOOTALL_HOTKEY_ENABLE"
+#elif SHOOTALL_HOTKEY_ENABLE != 0 && SHOOTALL_HOTKEY_ENABLE != 1
+#error "SHOOTALL_HOTKEY_ENABLE must be 0 or 1"
+#endif
+
 #ifndef PREPEND_ORDERS_ENABLE
 #error "Each mod config must define PREPEND_ORDERS_ENABLE"
 #elif PREPEND_ORDERS_ENABLE != 0 && PREPEND_ORDERS_ENABLE != 1

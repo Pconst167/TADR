@@ -1,6 +1,7 @@
 {
   "comment": "Rows of the CONFIGURATIONS table in tdraw.txt. kind bool prints y/n, value prints the number. macros that share a row must always have the same value. A row whose cells are all equal is left out of the table. Macros in ignore need no row.",
   "rows": [
+    {"label": "F10 shootall toggle", "macros": ["SHOOTALL_HOTKEY_ENABLE"], "kind": "bool"},
     {"label": "mex snap radius, in tiles", "macros": ["DEFAULT_MEX_SNAP_RADIUS"], "kind": "value"},
     {"label": "wreck snap radius, in tiles", "macros": ["DEFAULT_WRECK_SNAP_RADIUS"], "kind": "value"},
     {"label": "factory build-cycle On/Off button", "macros": ["LAB_BUILD_CYCLES_ENABLE"], "kind": "bool"},

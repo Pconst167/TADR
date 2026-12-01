@@ -192,6 +192,7 @@ class AlliesWhiteboard
     void Blit(LPDIRECTDRAWSURFACE DestSurf);
     void LockBlit(char *VidBuf, int Pitch);
     bool Message(HWND WinProcWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
+    bool IsInputActive() const { return WBKeyDown || InputShown; }
     void Set(int iKeyCode);
     int GetMapX();
     int GetMapY();

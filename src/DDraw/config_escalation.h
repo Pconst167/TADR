@@ -10,6 +10,8 @@
 #define ALLIED_CURSORS_ENABLE 1
 #define UNIT_STATS_PANEL_ENABLE 1
 #define LAB_BUILD_CYCLES_ENABLE 1
+// Single-key native +shootall toggle (default F10).
+#define SHOOTALL_HOTKEY_ENABLE 1
 
 // Allied projectile collision is a mod build choice, never an INI preference.
 #define ALLIED_PROJECTILE_COLLISION_ENABLE 0

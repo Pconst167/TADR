@@ -1,0 +1,59 @@
+name: Test ShootAll shortcut
+on:
+  push:
+    branches: ['feature/shootall-hotkey']
+permissions:
+  contents: read
+jobs:
+  behavior:
+    runs-on: ubuntu-latest
+    env:
+      ASAN_OPTIONS: detect_leaks=0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test the production keyboard adapter
+        run: python3 src/DDraw/test/shootall_hotkey_test.py
+      - name: Check configuration table
+        run: python3 src/DDraw/tools/config_table.py --markdown
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: escalation, mod: ESCALATION, hotkey: 1, mask: 127}
+          - {name: escalation-off, mod: ESCALATION, hotkey: 0, mask: 127}
+          - {name: prota, mod: PROTA, hotkey: 0, mask: 0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Compile the selected mod
+        shell: pwsh
+        run: |
+          if ('${{ matrix.mod }}' -eq 'ESCALATION' -and '${{ matrix.hotkey }}' -eq '0') {
+            python -c "from pathlib import Path; p=Path('src/DDraw/config_escalation.h'); b=p.read_bytes(); a=b'#define SHOOTALL_HOTKEY_ENABLE 1'; assert b.count(a)==1; p.write_bytes(b.replace(a,b'#define SHOOTALL_HOTKEY_ENABLE 0'))"
+            if ($LASTEXITCODE -ne 0) { throw 'Header preparation failed' }
+          }
+          msbuild src/DDraw/ddraw.vcxproj /p:Configuration=ReleasePublic /p:Platform=Win32 /p:TDRAW_CONFIG=TDRAW_CONFIG_${{ matrix.mod }}
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Check shortcut, previous upgrades, and Windows 7 imports
+        shell: pwsh
+        run: |
+          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert (b'[ShootAllHotkey] build=f10-v1' in b)==bool(${{ matrix.hotkey }})"
+          if ($LASTEXITCODE -ne 0) { throw 'Shortcut feature mismatch' }
+          python src/DDraw/test/verify_player_upgrades.py src/DDraw/Public/tdraw.dll --mask ${{ matrix.mask }}
+          if ($LASTEXITCODE -ne 0) { throw 'Previous feature selection mismatch' }
+          python src/DDraw/tools/check_win7_imports.py src/DDraw/Public/tdraw.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 7 imports failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shootall-${{ matrix.name }}
+          path: |
+            src/DDraw/Public/tdraw.dll
+            src/DDraw/Public/tdraw.map
