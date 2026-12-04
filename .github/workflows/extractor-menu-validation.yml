@@ -1,0 +1,86 @@
+name: Validate menu-based extractor replacements
+on:
+  push:
+    branches: ['ci/extractor-menu-validation']
+permissions:
+  contents: read
+jobs:
+  behavior:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [configuration, core, queues-menu, preview-rows]
+    env:
+      ASAN_OPTIONS: detect_leaks=0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate production extractor adapters
+        shell: bash
+        run: |
+          set -e
+          case '${{ matrix.suite }}' in
+            configuration)
+              python3 src/DDraw/test/mex_upgrade_config_test.py
+              python3 src/DDraw/tools/config_table.py --markdown
+              ;;
+            core)
+              python3 src/DDraw/test/mex_upgrade_test.py
+              ;;
+            queues-menu)
+              python3 src/DDraw/test/mex_upgrade_queue_test.py
+              python3 src/DDraw/test/mex_upgrade_menu_io_test.py
+              ;;
+            preview-rows)
+              python3 src/DDraw/test/mex_upgrade_row_io_test.py
+              ;;
+          esac
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: escalation, mod: ESCALATION, enabled: 1}
+          - {name: escalation-off, mod: ESCALATION, enabled: 0}
+          - {name: prota, mod: PROTA, enabled: 0}
+          - {name: ota, mod: OTA, enabled: 0}
+          - {name: tazero, mod: TAZERO, enabled: 0}
+          - {name: bta, mod: BTA, enabled: 0}
+          - {name: mayhem, mod: MAYHEM, enabled: 0}
+          - {name: twilight, mod: TWILIGHT, enabled: 0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Verify native prepared-click stack and continuations
+        if: matrix.name == 'escalation'
+        shell: pwsh
+        run: |
+          python src/DDraw/test/mex_upgrade_prepared_abi_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Prepared click Win32 ABI failed' }
+      - name: Build explicit mod configuration
+        shell: pwsh
+        run: |
+          python src/DDraw/test/mex_upgrade_config_test.py --prepare-profile ${{ matrix.mod }} --value ${{ matrix.enabled }}
+          if ($LASTEXITCODE -ne 0) { throw 'CI header preparation failed' }
+          msbuild src/DDraw/ddraw.vcxproj /p:Configuration=ReleasePublic /p:Platform=Win32 /p:TDRAW_CONFIG=TDRAW_CONFIG_${{ matrix.mod }}
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Verify feature scope and Windows 7 imports
+        shell: pwsh
+        run: |
+          python src/DDraw/test/verify_mex_upgrade.py src/DDraw/Public/tdraw.dll --enabled ${{ matrix.enabled }}
+          if ($LASTEXITCODE -ne 0) { throw 'Extractor selection mismatch' }
+          python src/DDraw/tools/check_win7_imports.py src/DDraw/Public/tdraw.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 7 imports failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extractor-${{ matrix.name }}
+          path: |
+            src/DDraw/Public/tdraw.dll
+            src/DDraw/Public/tdraw.map
