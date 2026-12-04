@@ -1,0 +1,51 @@
+name: Build reviewed extractor ESC test
+on:
+  push:
+    branches: ['test/extractor-reviewed-local-20261204']
+permissions:
+  contents: read
+jobs:
+  behavior:
+    runs-on: ubuntu-latest
+    env:
+      ASAN_OPTIONS: detect_leaks=0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check extractor planner, grid routing and queue prepending
+        run: |
+          python3 src/DDraw/test/mex_upgrade_test.py
+          python3 src/DDraw/test/mex_upgrade_grid_io_test.py
+          python3 src/DDraw/test/prepend_orders_adapter_test.py
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Check prepared-click stack cleanup with queue prepending on and off
+        shell: pwsh
+        run: |
+          python src/DDraw/test/mex_upgrade_prepared_abi_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Prepared click ABI failed' }
+      - name: Build the combined Escalation DLL
+        shell: pwsh
+        run: |
+          msbuild src/DDraw/ddraw.vcxproj /p:Configuration=ReleasePublic /p:Platform=Win32 /p:TDRAW_CONFIG=TDRAW_CONFIG_ESCALATION
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          python src/DDraw/test/verify_player_upgrades.py src/DDraw/Public/tdraw.dll --mask 127
+          if ($LASTEXITCODE -ne 0) { throw 'Combined upgrade selection failed' }
+          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert b'[ShootAllHotkey] build=alt-p-v2' in b; assert b'[MexUpgrade] test=pr65-9020904-blocked-buildings' in b"
+          if ($LASTEXITCODE -ne 0) { throw 'Reviewed extractor or ShootAll marker missing' }
+          python src/DDraw/tools/check_win7_imports.py src/DDraw/Public/tdraw.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 7 imports failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esc-reviewed-extractor-local
+          path: |
+            src/DDraw/Public/tdraw.dll
+            src/DDraw/Public/tdraw.map

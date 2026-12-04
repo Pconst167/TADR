@@ -412,10 +412,14 @@ int SnapToNear(int xyPos[2], int footX, int footY, int R, double mouseMapPosX, d
 #if GRID_BUILDING_ENABLE
 bool CTAHook::IsExtractorGridBuild() const
 {
-	return TAdynmem && TAdynmem->PrepareOrder_Type == ordertype::BUILD
+#if MEX_UPGRADE_ENABLE
+	return MexUpgrade::Enabled() && TAdynmem && TAdynmem->PrepareOrder_Type == ordertype::BUILD
 		&& TAdynmem->UnitDef && TAdynmem->BuildUnitID > 0
 		&& static_cast<unsigned>(TAdynmem->BuildUnitID) < TAdynmem->UNITINFOCount
 		&& GetBuildUnit().extractsmetal > 0;
+#else
+	return false;
+#endif
 }
 
 bool CTAHook::UpdateRectangleMouse(LPARAM lParam)

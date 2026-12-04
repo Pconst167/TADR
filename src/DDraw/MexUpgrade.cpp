@@ -39,6 +39,7 @@ namespace
     constexpr unsigned kFeedbackTicks = 45;
     // Cursor probes and build input run on TA's main thread.
     static bool checkingSite = false;
+    static bool hooksReady = false;
 
     struct SiteProbe
     {
@@ -70,6 +71,7 @@ namespace
         int type;
         Position_Dword buildPos;
         std::vector<UnitStruct*> clearance;
+        bool blockedByBuilding;
     };
 
     // Keep a description of the order, not a pointer to an engine allocation.
@@ -481,6 +483,10 @@ namespace
 
     UnitStruct* HoverExtractor(TAdynmemStruct& ta, PlayerStruct& owner, unsigned slot)
     {
+        // Damage is deliberately not an exclusion: the contextual order click
+        // upgrades this extractor. Explicit Repair/Guard and Alt bypass it.
+        // The visible nanoframe, rather than TA's native cursor index, previews
+        // this action; native hover cursors differ between mouse interfaces.
         if (!slot || slot > static_cast<size_t>(ta.EndOfUnitsArray_p - ta.BeginUnitsArray_p)) return nullptr;
         auto& unit = ta.BeginUnitsArray_p[slot];
         return LiveOwned(unit, owner) && static_cast<unsigned short>(unit.UnitInGameIndex) == slot
@@ -507,6 +513,16 @@ namespace
                     if (IsUpgradeReplacement(*unit->UnitType, def)
                         && ReplacementIntersectsTarget(*unit, def, left, top)) return unit;
         return nullptr;
+    }
+    bool HoverNonExtractorBuilding(const TAdynmemStruct& ta)
+    {
+        const unsigned slot = ta.MouseOverUnit;
+        if (!slot || slot > static_cast<size_t>(ta.EndOfUnitsArray_p - ta.BeginUnitsArray_p)) return false;
+        const auto& unit = ta.BeginUnitsArray_p[slot];
+        return unit.UnitID && unit.UnitType && unit.Owner_PlayerPtr0
+            && static_cast<unsigned short>(unit.UnitInGameIndex) == slot
+            && (unit.UnitSelected & 0x10000000) && !(unit.UnitSelected & 0x4000)
+            && unit.UnitType->bmcode == 0 && unit.UnitType->extractsmetal <= 0;
     }
     UnitStruct* SelectedUpgradeConstructor(TAdynmemStruct* ta, bool* nativeSelecting = nullptr)
     {
@@ -554,6 +570,11 @@ namespace
             || hover.unitsEnd != ta->EndOfUnitsArray_p || hover.player != player || tick < hover.lastTick
             || hover.constructorSlot != constructorSlot || hover.constructorType != constructor->UnitID
             || hover.constructorDef != constructor->UnitType) ClearHoverContext();
+        auto* pointed = HoverExtractor(*ta, owner, ta->MouseOverUnit);
+        // During placement a non-extractor building is a red, refused site,
+        // not a new reclaim target. Other unit hits retain native actions.
+        const bool blockedBuilding = hover.type > 0 && HoverNonExtractorBuilding(*ta);
+        if (ta->MouseOverUnit && !pointed && !blockedBuilding) { ClearHoverContext(); return false; }
         UnitStruct* anchor = nullptr;
         Position_Dword position = {};
         int left = 0, top = 0;
@@ -563,8 +584,14 @@ namespace
             auto* previous = HoverExtractor(*ta, owner, hover.anchorSlot);
             if (previous && (previous->UnitID != hover.anchorType || previous->UnitType != hover.anchorDef)) previous = nullptr;
             if ((definition.UnitTypeMask_0 & kDefinitionEnabled)
-                && CursorReplacementTile(*ta, definition, left, top, position))
-                anchor = PlacementAnchor(*ta, owner, definition, left, top, previous);
+                && CursorReplacementTile(*ta, definition, left, top, position)
+                && (!pointed || (IsUpgradeReplacement(*pointed->UnitType, definition)
+                    && ReplacementIntersectsTarget(*pointed, definition, left, top))))
+            {
+                if (blockedBuilding)
+                    anchor = previous && ReplacementIntersectsTarget(*previous, definition, left, top) ? previous : nullptr;
+                else anchor = PlacementAnchor(*ta, owner, definition, left, top, pointed ? pointed : previous);
+            }
         }
         if (!anchor)
         {
@@ -574,7 +601,6 @@ namespace
             if (nativeSelecting) return false;
             // A fresh context must begin on an actually hovered extractor. A
             // nearby old building alone never arms a new selection's move click.
-            auto* pointed = HoverExtractor(*ta, owner, ta->MouseOverUnit);
             const char* replacement = nullptr;
             const int type = pointed ? FindBestReplacement(*ta, *pointed->UnitType,
                 *constructor->UnitType, replacement) : 0;
@@ -590,7 +616,7 @@ namespace
         hover.constructorDef = constructor->UnitType;
         hover.anchorSlot = static_cast<unsigned short>(anchor->UnitInGameIndex);
         hover.anchorType = anchor->UnitID; hover.anchorDef = anchor->UnitType;
-        upgrade = {constructor, anchor, hover.replacement, hover.type, position, {}};
+        upgrade = {constructor, anchor, hover.replacement, hover.type, position, {}, blockedBuilding};
         return true;
     }
 
@@ -669,10 +695,18 @@ namespace
                     if (IsUpgradeReplacement(*anchor->UnitType, definition)
                         && ReplacementIntersectsTarget(*anchor, definition, left, top))
                     {
-                        upgrade = {&constructor, anchor, definition.UnitName, type, position, {}};
+                        upgrade = {&constructor, anchor, definition.UnitName, type, position, {}, false};
                         return true;
                     }
         return false;
+    }
+
+    bool HoverBuildingBlocksSite(const TAdynmemStruct& ta, const UnitDefStruct& definition, int left, int top)
+    {
+        // Row/grid cells can carry a hit from the physical mouse position.
+        // That hit may block only cells whose footprint actually overlaps it.
+        return HoverNonExtractorBuilding(ta)
+            && ReplacementIntersectsTarget(ta.BeginUnitsArray_p[ta.MouseOverUnit], definition, left, top);
     }
 
     bool PreparePreparedUpgrade(TAdynmemStruct& ta, Upgrade& upgrade, int left, int top, bool publishScratch)
@@ -693,14 +727,16 @@ namespace
             return false;
         }
         unsigned blocker = 0;
-        return CheckReplacementTile(ta, owner, target,
+        const bool valid = CheckReplacementTile(ta, owner, target,
             static_cast<unsigned short>(target.UnitInGameIndex), definition, left, top,
             upgrade.buildPos, blocker, constructor, upgrade.clearance, publishScratch);
+        return valid && !HoverBuildingBlocksSite(ta, definition, left, top);
     }
     // MEX_UPGRADE_PREPARED_STATE_END
 
     bool PrepareUpgrade(TAdynmemStruct& ta, Upgrade& upgrade, bool reportBlocked)
     {
+        if (upgrade.blockedByBuilding) return false;
         auto& target = *upgrade.target;
         auto& constructor = *upgrade.constructor;
         auto& owner = *target.Owner_PlayerPtr0;
@@ -727,7 +763,7 @@ namespace
     bool UpgradeControlHeld(unsigned keys = ~0u)
     {
         // Cursor previews use the physical keys. A saved command uses only
-        // its own flags, or the enclosing synthetic command's active batch.
+        // its own flags.
         const bool physical = keys == ~0u;
 #if PREPEND_ORDERS_ENABLE
         if (physical ? PrependOrders::ModifierDown()
@@ -900,7 +936,7 @@ namespace
         for (auto it = orders.rbegin(); it != orders.rend(); ++it)
             if (auto* order = FindOwnedOrder(constructor, *it)) Remove(&constructor, order);
     }
-    bool PrependingUpgrade()
+bool PrependingUpgrade()
     {
 #if PREPEND_ORDERS_ENABLE
         return PrependOrders::Active();
@@ -958,6 +994,10 @@ namespace
     {
         auto* constructor = SelectedUpgradeConstructor(ta);
         if (!constructor) return false;
+        auto* pointed = HoverExtractor(*ta, ta->Players[ta->LocalHumanPlayer_PlayerID], ta->MouseOverUnit);
+        // A queued footprint must not steal Shift-selection or a contextual
+        // order aimed at a different unit after FindUpgradeTarget falls back.
+        if (ta->MouseOverUnit && !pointed) return false;
         RefreshUpgradeBatches(*ta);
         Position_Dword pointer = {};
         bool megamap = false;
@@ -972,6 +1012,10 @@ namespace
             const auto& definition = ta->UnitDef[build->BuildUnitID];
             if (definition.FootX <= 0 || definition.FootY <= 0
                 || definition.FootX > kMaxUpgradeFootprint || definition.FootY > kMaxUpgradeFootprint) continue;
+            if (pointed && (!IsUpgradeReplacement(*pointed->UnitType, definition)
+                || !ReplacementIntersectsTarget(*pointed, definition,
+                    (static_cast<int>(build->Pos.X) - definition.FootX * 8) / 16,
+                    (static_cast<int>(build->Pos.Y) - definition.FootY * 8) / 16))) continue;
             const int centerY = static_cast<int>(build->Pos.Y) - build->Pos.Z / 2;
             if (mouseX < build->Pos.X - definition.FootX * 8 || mouseX >= build->Pos.X + definition.FootX * 8
                 || mouseY < centerY - definition.FootY * 8 || mouseY >= centerY + definition.FootY * 8) continue;
@@ -1099,8 +1143,10 @@ namespace
         }
     }
 
-    bool QueueUpgrade(TAdynmemStruct& ta, const Upgrade& upgrade, Actions actions, bool shift, bool prepared = false)
+    bool QueueUpgrade(TAdynmemStruct& ta, const Upgrade& upgrade, Actions actions, bool shift, bool prepared = false,
+        bool* applied = nullptr)
     {
+        if (applied) *applied = false;
         RefreshUpgradeBatches(ta);
         auto& constructor = *upgrade.constructor;
         auto& target = *upgrade.target;
@@ -1233,6 +1279,7 @@ namespace
             IDDrawSurface::OutptTxt("[MexUpgrade] rejected incomplete clearance/build batch");
             return true;
         }
+        if (applied) *applied = true;
         const auto& queuedBuild = batch.orders.back();
         feedback = {&ta, batch.constructorSlot, constructor.UnitID, build, queuedBuild.start, type, buildPos};
         upgradeBatches.push_back(std::move(batch));
@@ -1249,16 +1296,24 @@ namespace
     }
 }
 
-bool MexUpgrade::Enabled()
+bool MexUpgrade::Configured()
 {
     if (!MyConfig) return false;
     static const bool enabled = [] {
         const bool active = MyConfig->GetIniBool("MexUpgrade", TRUE) != FALSE;
-        if (active) IDDrawSurface::OutptTxt("[MexUpgrade] build=hover-placement-v17");
+        if (active)
+        {
+            IDDrawSurface::OutptTxt("[MexUpgrade] build=hover-placement-v17");
+            IDDrawSurface::OutptTxt("[MexUpgrade] test=pr65-9020904-blocked-buildings");
+        }
         return active;
     }();
     return enabled;
 }
+
+bool MexUpgrade::Enabled() { return Configured() && hooksReady; }
+
+void MexUpgrade::SetHooksReady(bool ready) { hooksReady = ready; }
 
 bool MexUpgrade::CheckingSite()
 {
@@ -1399,8 +1454,9 @@ bool MexUpgrade::ProbePreparedBuild(TAdynmemStruct* ta, UnitDefStruct* definitio
     return true;
 }
 
-bool MexUpgrade::TryPreparedBuild(TAdynmemStruct* ta, unsigned keys)
+bool MexUpgrade::TryPreparedBuild(TAdynmemStruct* ta, unsigned keys, bool* applied)
 {
+    if (applied) *applied = false;
     if (!Enabled()) return false;
     auto* constructor = SelectedPreparedConstructor(ta);
     if (!constructor) return false;
@@ -1408,6 +1464,9 @@ bool MexUpgrade::TryPreparedBuild(TAdynmemStruct* ta, unsigned keys)
     int left = 0, top = 0;
     Position_Dword position = {};
     if (!PreparedBuildCell(ta->UnitDef[type], ta->MouseMapPos, left, top, position)) return false;
+    // Explicit menu placement has the same red/no-click rule as hovering.
+    // In particular Shift must not cancel a queued group through this building.
+    if (HoverBuildingBlocksSite(*ta, ta->UnitDef[type], left, top)) return true;
     const bool shift = (keys & MK_SHIFT) != 0
 #if PREPEND_ORDERS_ENABLE
         && !PrependOrders::Active() && !PrependOrders::ModifierForMouse(keys)
@@ -1415,13 +1474,17 @@ bool MexUpgrade::TryPreparedBuild(TAdynmemStruct* ta, unsigned keys)
         ;
     // Cancellation remains exact even after the old mex has disappeared.
     // Never let native Shift toggle just the BUILD from a tracked group.
-    if (shift && CancelPreparedAtPosition(*ta, *constructor, type, position)) return true;
+    if (shift && CancelPreparedAtPosition(*ta, *constructor, type, position))
+    {
+        if (applied) *applied = true;
+        return true;
+    }
     Upgrade upgrade = {};
     if (!FindPreparedUpgrade(*ta, *constructor, left, top, upgrade)) return false;
     const auto actions = UpgradeActions(*constructor);
     if (!actions.reclaim || !actions.build) return true;
     if (!PreparePreparedUpgrade(*ta, upgrade, left, top, false)) return true;
-    QueueUpgrade(*ta, upgrade, actions, shift, true);
+    QueueUpgrade(*ta, upgrade, actions, shift, true, applied);
     return true;
 }
 
@@ -1453,6 +1516,9 @@ bool MexUpgrade::TryCommand(TAdynmemStruct* ta, const _MOUSEEVENT* mouse)
 
     Upgrade upgrade = {};
     if (!FindUpgradeTarget(ta, upgrade)) return shift && CancelTrackedAtMouse(ta);
+    // A red building hit consumes both ordinary and Shift clicks, preserving
+    // the current queue and placement until the pointer moves back off it.
+    if (upgrade.blockedByBuilding) return true;
     const auto actions = UpgradeActions(*upgrade.constructor);
     if (!actions.reclaim || !actions.build) return true;
     // Existing orders can still be cancelled if the site is now blocked.
@@ -1480,7 +1546,9 @@ bool MexUpgrade::TryCommand(TAdynmemStruct* ta, const _MOUSEEVENT* mouse)
 
 namespace MexUpgrade
 {
+    bool Configured() { return false; }
     bool Enabled() { return false; }
+    void SetHooksReady(bool) {}
     bool CheckingSite() { return false; }
     void OnGameTeardown() {}
     void ClearPreview() {}
@@ -1490,7 +1558,8 @@ namespace MexUpgrade
     bool TryCommand(TAdynmemStruct*, const _MOUSEEVENT*) { return false; }
     bool ProbePreparedBuild(TAdynmemStruct*, UnitDefStruct*, unsigned, int, PlayerStruct*, bool& valid)
     { valid = false; return false; }
-    bool TryPreparedBuild(TAdynmemStruct*, unsigned) { return false; }
+    bool TryPreparedBuild(TAdynmemStruct*, unsigned, bool* applied)
+    { if (applied) *applied = false; return false; }
 }
 
 #endif // MEX_UPGRADE_ENABLE

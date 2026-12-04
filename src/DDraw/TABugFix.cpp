@@ -22,6 +22,10 @@
 #include "PrependOrders.h"
 #if MEX_UPGRADE_ENABLE
 #include "MexUpgrade.h"
+#include <intrin.h>
+#if CONSTRUCTION_KICKOUT_ENABLE
+#include "ConstructionKickout.h"
+#endif
 #endif
 
 #include "ddraw.h"
@@ -210,7 +214,13 @@ namespace
     {
         bool valid = false;
         if (MexUpgrade::ProbePreparedBuild(*TAmainStruct_PtrPtr, definition,
-            packed, ignoredSlot, owner, valid)) return valid ? 1 : 0;
+            packed, ignoredSlot, owner, valid))
+        {
+#if CONSTRUCTION_KICKOUT_ENABLE
+            ConstructionKickout::ResetBuildSquareColor();
+#endif
+            return valid ? 1 : 0;
+        }
         return reinterpret_cast<int (__stdcall*)(UnitDefStruct*, unsigned, int, PlayerStruct*)>(
             0x0047D2E0u)(definition, packed, ignoredSlot, owner);
     }
@@ -218,7 +228,7 @@ namespace
     void __stdcall DispatchPreparedExtractorBuild(const void* message)
     {
         if (!message) return;
-        // Grid/click-snap callers supply only three DWORDs. Only the keys at
+        // Row/click-snap callers supply only three DWORDs. Only the keys at
         // +8 are shared with MOUSEEVENT; its message field need not exist.
         static_assert(offsetof(MOUSEEVENT, fwKeys) == 8, "Native build keys ABI");
         unsigned keys = 0;
@@ -226,7 +236,19 @@ namespace
 #if PREPEND_ORDERS_ENABLE
         PrependOrders::Batch prependBatch(PrependOrders::ModifierForMouse(keys), true);
 #endif
-        if (MexUpgrade::TryPreparedBuild(*TAmainStruct_PtrPtr, keys)) return;
+        bool applied = false;
+        if (MexUpgrade::TryPreparedBuild(*TAmainStruct_PtrPtr, keys, &applied))
+        {
+            if (!applied)
+            {
+                // Only the guarded _TAMapClick call owns this continuation.
+                // A site can become blocked after its last valid preview;
+                // skip the success sound/mode reset and allow repositioning.
+                DWORD* caller = static_cast<DWORD*>(_AddressOfReturnAddress());
+                if (*caller == 0x00498F9Du) *caller = 0x004990F6u;
+            }
+            return;
+        }
         reinterpret_cast<void (__stdcall*)(const void*)>(0x00419670u)(message);
     }
 #endif
@@ -262,6 +284,8 @@ namespace
     SmallMapCall MexPreparedCommand = {
         0x00498F98u, {0xE8,0xD3,0x06,0xF8,0xFF}, reinterpret_cast<void*>(&DispatchPreparedExtractorBuild)
     };
+    const BYTE MexPreparedSuccessBytes[] = {0x6A,0x00,0x68,0x60,0x96,0x50,0x00};
+    const BYTE MexPreparedExitBytes[] = {0x5E,0x59,0xC2,0x04,0x00};
 #endif
 
     // Map-selection preview fix by TAG_Venom.
@@ -2800,11 +2824,14 @@ TABugFixing::TABugFixing ()
     }
 
 #if MEX_UPGRADE_ENABLE || PREPEND_ORDERS_ENABLE
+#if MEX_UPGRADE_ENABLE
+    MexUpgrade::SetHooksReady(false);
+#endif
     const bool needRightCommand =
 #if PREPEND_ORDERS_ENABLE
         true;
 #else
-        MexUpgrade::Enabled();
+        MexUpgrade::Configured();
 #endif
     if (needRightCommand)
     {
@@ -2824,13 +2851,17 @@ TABugFixing::TABugFixing ()
         };
         const bool right = installCall(MexUpgradeRightClick);
 #if MEX_UPGRADE_ENABLE
-        if (MexUpgrade::Enabled())
+        if (MexUpgrade::Configured())
         {
             // Both halves are required: never show an upgrade-valid native
             // build preview without the matching reclaim/build dispatcher.
             const size_t firstPreparedHook = m_hooks.size();
             const bool prepared =
-                memcmp(reinterpret_cast<const void*>(MexPreparedPreview.address),
+                memcmp(reinterpret_cast<const void*>(0x00498F9Du),
+                    MexPreparedSuccessBytes, sizeof(MexPreparedSuccessBytes)) == 0
+                && memcmp(reinterpret_cast<const void*>(0x004990F6u),
+                    MexPreparedExitBytes, sizeof(MexPreparedExitBytes)) == 0
+                && memcmp(reinterpret_cast<const void*>(MexPreparedPreview.address),
                     MexPreparedPreview.expected, sizeof(MexPreparedPreview.expected)) == 0
                 && memcmp(reinterpret_cast<const void*>(MexPreparedCommand.address),
                     MexPreparedCommand.expected, sizeof(MexPreparedCommand.expected)) == 0
@@ -2840,6 +2871,8 @@ TABugFixing::TABugFixing ()
                 m_hooks.resize(firstPreparedHook);
                 FlushInstructionCache(GetCurrentProcess(), NULL, 0);
             }
+            const bool ready = SmallMapHooksInstalled && right && prepared;
+            MexUpgrade::SetHooksReady(ready);
             IDDrawSurface::OutptFmtTxt("[MexUpgrade] hooks left=%d right=%d prepared=%d",
                 SmallMapHooksInstalled, right, prepared);
         }

@@ -46,7 +46,6 @@ HARNESS = r'''
 #include <strings.h>
 #include <vector>
 #include <utility>
-#include "OptionalUnitControls.h"
 #include "MexUpgradeMenu.h"
 #include "MexUpgrade.h"
 #if !MEX_UPGRADE_ENABLE
@@ -54,6 +53,8 @@ HARNESS = r'''
 #endif
 #define _strnicmp strncasecmp
 #define __stdcall
+#define __fastcall
+#define __thiscall
 using UINT=unsigned;using WPARAM=std::uintptr_t;
 using BYTE=unsigned char;using DWORD=std::uint32_t;
 constexpr int TRUE = 1, FALSE = 0;
@@ -90,6 +91,7 @@ struct UnitDefStruct {
     int canbuildCount = 0, bmcode = 0, FootX = 1, FootY = 1, buildLimit = -1, GUINum = 2;
     int lRawSpeed_maxvelocity = 0;
     float extractsmetal = 0;
+    unsigned short nMaxHP = 100;
     unsigned UnitTypeMask_0 = 0, UnitTypeMask_1 = 0;
     char* YardMap = nullptr;
 };
@@ -102,6 +104,7 @@ struct UnitStruct {
     unsigned UnitSelected = 0;
     short UnitInGameIndex = 0;
     float Nanoframe = 0;
+    short Health = 100;
     int IsUnit = 0;
     unsigned short XPos = 0, YPos = 0, ZPos = 0;
     int XGridPos = 0, YGridPos = 0, SizeFootX = 0, SizeFootZ = 0;
@@ -151,6 +154,11 @@ struct TAdynmemStruct {
     GAFSequence* cursor_ary[4] = {};
     DesktopGUI desktopGUI;
 };
+struct CTAHook {
+    TAdynmemStruct* TAdynmem=nullptr;
+    const UnitDefStruct& GetBuildUnit()const{return TAdynmem->UnitDef[TAdynmem->BuildUnitID];}
+    bool IsExtractorGridBuild()const;
+};
 struct MockMegaMap {
     bool active=false,inMap=true,pointValid=true;
     int PubCursorX=40,PubCursorY=40,calls=0;
@@ -173,12 +181,13 @@ struct MegaMapControl {
     selectbuttom::SELECTBUTTOM SelectState=selectbuttom::down;
     bool OrderIssuedOnDown=false;
     int moves=0,lastX=0,lastY=0;
+    unsigned hoveredUnit=0;
     void MouseMove(int x,int y) {
         ++moves;lastX=x;lastY=y;
         projection->PubCursorX=x;projection->PubCursorY=y;
         projection->ground.X=static_cast<unsigned short>(x*2);
         projection->ground.Y=static_cast<unsigned short>(y*2);projection->ground.Z=77;
-        TAmainStruct_Ptr->MouseOverUnit=0;
+        TAmainStruct_Ptr->MouseOverUnit=hoveredUnit;
     }
     bool UpgradeCommand(UINT,WPARAM,int,int);
 };
@@ -188,6 +197,7 @@ static TAdynmemStruct* mockWorld;
 static TAdynmemStruct** TAmainStruct_PtrPtr=&mockWorld;
 struct ConstructionKickout {
     static bool CanEvacuate(const UnitStruct* unit,int playerIndex);
+    static void ResetBuildSquareColor();
 };
 struct _MOUSEEVENT { unsigned x = 0, y = 0, fwKeys = 0, Msg = WM_LBUTTONUP; };
 using MOUSEEVENT=_MOUSEEVENT;
@@ -204,6 +214,20 @@ struct Config {
 static Config config;
 static Config* MyConfig = nullptr;
 static unsigned queuedGestureLogs, cancelledGestureLogs;
+static DWORD preparedCallerAddress=0x00498F9Du;
+void* _AddressOfReturnAddress(){return &preparedCallerAddress;}
+static unsigned nativeLeftClicks=0,nativeRightClicks=0;
+static unsigned char nativeBuildColor=6;
+void* GetCurrentProcess(){return nullptr;}
+bool WriteProcessMemory(void*,void* address,const void* data,std::size_t size,void*) {
+    assert(reinterpret_cast<std::uintptr_t>(address)==0x00469E7Fu && size==1);
+    nativeBuildColor=*static_cast<const unsigned char*>(data);return true;
+}
+using PInlineX86StackBuffer=void*;
+static bool HasSmallMap(const TAdynmemStruct*){return false;}
+static void MockNativeLeftContext(void*,int*){++nativeLeftClicks;}
+static void MockNativeRightContext(void*,MOUSEEVENT*){++nativeRightClicks;}
+
 struct IDDrawSurface {
     static void OutptTxt(const char*) {}
     template<class... Args> static void OutptFmtTxt(const char* format, Args...) {
@@ -370,10 +394,12 @@ struct World {
     std::vector<char> yard;
     GAFSequence stockCursor = {}, otherCursor = {};
     World(int footX = 7, int footY = 7) : yard(footX * footY, 3) {
+        MexUpgrade::SetHooksReady(true);
         gridAllowed = reclaimAllowed = true; checkingSite = false;
         ta.GameTime = mockTick = ++worldSerial * 100; unreclaimable.clear(); reclaimChecks.clear();
         gridCalls = nativeSends = removedOrders = failSendAt = 0; probedYard.clear(); allocatedOrders.clear();
         nativePreparedProbes=nativePreparedCommands=0;nativePreparedPacked=0;nativePreparedMessage=nullptr;
+        preparedCallerAddress=0x00498F9Du;nativeLeftClicks=nativeRightClicks=0;nativeBuildColor=6;
         mockScratch[0]=0x1234;mockScratch[1]=0x5678;
         rotationEnabled=false;rotationAllowed=true;rotationFacing=0;taggedRotations.clear();
         allowedGridSites.clear(); probedSites.clear();
@@ -1605,6 +1631,30 @@ static void TestPreparedDenseFootprintClearanceAndRejection() {
     }
 }
 
+static void TestRequiredHookReadiness() {
+    World world;MexUpgrade::Preview preview;
+    assert(MexUpgrade::Configured() && MexUpgrade::GetPreview(&world.ta,preview));
+    MexUpgrade::SetHooksReady(false);
+    assert(MexUpgrade::Configured() && !MexUpgrade::Enabled());
+    assert(!MexUpgrade::GetPreview(&world.ta,preview) && !preview.valid && preview.type==0);
+    _MOUSEEVENT click;assert(!MexUpgrade::TryCommand(&world.ta,&click));
+    SelectPreparedExtractor(world);CTAHook row;row.TAdynmem=&world.ta;
+    assert(!row.IsExtractorGridBuild());
+    bool valid=true;
+    assert(!MexUpgrade::ProbePreparedBuild(&world.ta,&world.defs[4],Packed(17,17),1,&world.owner(),valid) && !valid);
+    world.ta.MouseMapPos.X=world.ta.MouseMapPos.Y=328;
+    assert(!MexUpgrade::TryPreparedBuild(&world.ta,0) && nativeSends==0 && removedOrders==0);
+    MexUpgrade::SetHooksReady(true);
+    world.ta.PrepareOrder_Type=ordertype::STOP;Aim(world,328,328,2);
+    assert(MexUpgrade::GetPreview(&world.ta,preview) && preview.valid);
+    SelectPreparedExtractor(world);
+    assert(row.IsExtractorGridBuild());
+    assert(MexUpgrade::ProbePreparedBuild(&world.ta,&world.defs[4],Packed(17,17),1,&world.owner(),valid) && valid);
+    world.ta.MouseMapPos.X=world.ta.MouseMapPos.Y=328;
+    assert(MexUpgrade::TryPreparedBuild(&world.ta,0) && nativeSends==2);
+    assert(PreparedOrders(world).back()->BuildUnitID==4 && config.reads==1);
+}
+
 
 static void TestActualMegamapReleaseAdapter() {
 #if USEMEGAMAP
@@ -1678,12 +1728,255 @@ static void TestHoverContextBoundaries() {
     assert(!MexUpgrade::GetPreview(&world.ta,preview) && nativeSends==sends && removedOrders==removals);
 }
 
+
+// Contextual Upgrade deliberately wins over native automatic Repair/Guard and
+// classic selection. Prepared explicit orders and the Alt escape stay native.
+static void TestDocumentedClickContract() {
+    for(int mode:{0,1}) for(short health:{short(25),short(100)})
+    for(unsigned cursor:{6u,15u}) for(unsigned keys:{0u,MK_SHIFT}) {
+        World world;world.ta.InterfaceType=mode;world.old().Health=health;
+        world.defs[2].nMaxHP=100;world.ta.CurrentCursora_Index=cursor;
+        auto* nativeCursor=world.ta.desktopGUI.Cursor_3;
+        const Position_Dword previousPosition=world.ta.MouseMapPos;
+        Append(20,0,&world.units[1],nullptr,&previousPosition,0,0);
+        auto* previous=world.units[1].UnitOrders;nativeSends=0;
+        MOUSEEVENT click;click.Msg=mode?WM_RBUTTONDOWN:WM_LBUTTONUP;click.fwKeys=keys;
+        if(mode)DispatchRightCommand(nullptr,nullptr,&click);
+        else DispatchSmallMapCommand(nullptr,nullptr,reinterpret_cast<int*>(&click));
+        assert(nativeSends==2 && !nativeLeftClicks && !nativeRightClicks);
+        auto* reclaim=world.units[1].UnitOrders;
+        if(keys&MK_SHIFT){assert(reclaim==previous);reclaim=reclaim->NextOrder;}
+        else assert(reclaim!=previous);
+        assert(reclaim && reclaim->COBHandler_index==11 && reclaim->AttackTargat==&world.old());
+        auto* build=reclaim->NextOrder;assert(build && build->COBHandler_index==12 && !build->NextOrder);
+        assert(world.ta.CurrentCursora_Index==cursor && world.ta.desktopGUI.Cursor_3==nativeCursor);
+        // Exact Shift toggle removes the whole upgrade, retaining the prior action.
+        if(keys&MK_SHIFT){
+            assert(MexUpgrade::TryCommand(&world.ta,&click));
+            assert(world.units[1].UnitOrders==previous && !previous->NextOrder && removedOrders==2);
+        }
+    }
+    for(int mode:{0,1}) for(unsigned keys:{0u,MK_SHIFT})
+    for(int reason:{0,1,2,3,4,5,6}) {
+        World world;world.ta.InterfaceType=mode;world.old().Health=25;
+        MOUSEEVENT click;click.Msg=mode?WM_RBUTTONDOWN:WM_LBUTTONUP;click.fwKeys=keys;
+        if(reason==0)altDown=true; // Native selection; Alt+Shift preserves native additive selection.
+        if(reason==1){click.fwKeys|=MK_CONTROL;controlDown=true;} // Native Ctrl click retains its separate meaning.
+        if(reason==2)world.ta.PrepareOrder_Type=8; // Explicit Repair.
+        if(reason==3)world.ta.PrepareOrder_Type=7; // Explicit Guard.
+        if(reason==4)world.ta.PrepareOrder_Type=12; // Explicit Reclaim.
+        if(reason==5)world.ta.PrepareOrder_Type=2; // Explicit Move.
+        if(reason==6)world.defs[1].UnitTypeMask_0&=~builder;
+        if(mode)DispatchRightCommand(nullptr,nullptr,&click);
+        else DispatchSmallMapCommand(nullptr,nullptr,reinterpret_cast<int*>(&click));
+        assert(!nativeSends && !removedOrders && !world.units[1].UnitOrders);
+        assert((mode?nativeRightClicks:nativeLeftClicks)==1);
+        MexUpgrade::Preview preview;assert(!MexUpgrade::GetPreview(&world.ta,preview));
+    }
+    for(int mode:{0,1}) for(unsigned keys:{0u,MK_SHIFT}) {
+        World world;world.ta.InterfaceType=mode;
+        MOUSEEVENT click;click.fwKeys=keys;
+        // The other button and the non-command phase stay native/unhandled.
+        for(unsigned message:{WM_LBUTTONDOWN,WM_LBUTTONUP,WM_RBUTTONDOWN,WM_RBUTTONUP}) {
+            if(message==static_cast<unsigned>(mode?WM_RBUTTONDOWN:WM_LBUTTONUP))continue;
+            click.Msg=message;assert(!MexUpgrade::TryCommand(&world.ta,&click));
+            assert(!nativeSends && !removedOrders);
+        }
+    }
+#if USEMEGAMAP
+    for(int mode:{0,1}) for(unsigned keys:{0u,MK_SHIFT}) for(bool bypass:{false,true}) {
+        World world;world.ta.InterfaceType=mode;world.old().Health=25;
+        MockMegaMap projection;projection.active=true;projection.ground.X=projection.ground.Y=328;projection.ground.Z=77;
+        MockMinimap mini;mini.Controler=&projection;MockGUI gui;gui.myMinimap=&mini;GUIExpander=&gui;
+        MegaMapControl input;input.TAmainStruct_Ptr=&world.ta;input.projection=&projection;
+        MexUpgrade::Preview preview;assert(MexUpgrade::GetPreview(&world.ta,preview));
+        altDown=bypass;
+        const auto release=mode?WM_RBUTTONUP:WM_LBUTTONUP;
+        assert(input.UpgradeCommand(release,keys,183,175)==!bypass);
+        assert(nativeSends==(bypass?0:2));
+        GUIExpander=nullptr;
+    }
+#endif
+}
+
+static void TestHoverTargetClickRouting() {
+    for(int mode:{0,1}) for(unsigned keys:{0u,MK_SHIFT})
+    for(int reason=0;reason<10;++reason) for(bool queued:{false,true})
+    for(bool renderBeforeClick:{false,true}) {
+        World world;world.ta.InterfaceType=mode;
+        MexUpgrade::Preview preview;
+        Aim(world,328,328,2);assert(MexUpgrade::GetPreview(&world.ta,preview) && preview.valid);
+        MOUSEEVENT click;click.Msg=mode?WM_RBUTTONDOWN:WM_LBUTTONUP;
+        if(queued)assert(MexUpgrade::TryCommand(&world.ta,&click));
+        else Append(20,0,&world.units[1],nullptr,&world.ta.MouseMapPos,0,0);
+        auto* previous=world.units[1].UnitOrders;
+        auto* next=previous->NextOrder;
+        const int sends=nativeSends,removals=removedOrders;
+        PutBuilding(world,3,23,20);world.units[3].Health=25;
+        auto& target=world.units[3];
+        if(reason==1){target.UnitType=&world.defs[1];target.UnitID=1;target.IsUnit=1;} // Another constructor.
+        if(reason==2)target.Owner_PlayerPtr0=&world.ta.Players[1]; // Enemy.
+        if(reason==3)target.Owner_PlayerPtr0=&world.ta.Players[2]; // An ally is also a foreign owner.
+        if(reason==4){Name(world.defs[8],"ARMMAS");world.defs[8].extractsmetal=.009f;}
+        if(reason==5){Name(world.defs[8],"ARMMOHO");world.defs[8].extractsmetal=.003f;target.Nanoframe=.25f;}
+        if(reason==6){Name(world.defs[8],"UNKNOWNMEX");world.defs[8].extractsmetal=.001f;}
+        if(reason==7){Name(world.defs[8],"ARMUWMOHO");world.defs[8].extractsmetal=.003f;} // No compatible water build.
+        if(reason==9)target.UnitSelected|=0x4000; // Stale/dead hit.
+        Aim(world,365,349,reason==8?8u:3u); // Still overlaps the old extractor and the neighbouring target.
+        const bool blockedBuilding=reason==0 || reason==2 || reason==3;
+        if(renderBeforeClick){
+            assert(MexUpgrade::GetPreview(&world.ta,preview)==blockedBuilding);
+            assert(blockedBuilding?!preview.valid:!preview.type);
+            if(blockedBuilding)assert(preview.x==360 && preview.y==344);
+        }
+        click.fwKeys=keys;
+        if(mode)DispatchRightCommand(nullptr,nullptr,&click);
+        else DispatchSmallMapCommand(nullptr,nullptr,reinterpret_cast<int*>(&click));
+        assert((mode?nativeRightClicks:nativeLeftClicks)==(blockedBuilding?0u:1u));
+        assert(nativeSends==sends && removedOrders==removals);
+        assert(world.units[1].UnitOrders==previous && previous->NextOrder==next);
+        // Red building hits ignore Shift too; mobile/other hits stay native.
+        assert(MexUpgrade::GetPreview(&world.ta,preview)==blockedBuilding);
+        if(blockedBuilding)assert(!preview.valid);
+        Aim(world,365,349);assert(MexUpgrade::GetPreview(&world.ta,preview)==blockedBuilding);
+        if(blockedBuilding && reason==0)assert(preview.valid); // Empty ground restores intentional placement.
+        Aim(world,328,328,2);assert(MexUpgrade::GetPreview(&world.ta,preview)); // A fresh mex hover rearms it.
+    }
+    for(int mode:{0,1}) for(unsigned keys:{0u,MK_SHIFT}) {
+        World world;world.ta.InterfaceType=mode;MOUSEEVENT click;
+        click.Msg=mode?WM_RBUTTONDOWN:WM_LBUTTONUP;
+        assert(MexUpgrade::TryCommand(&world.ta,&click));
+        auto* previous=world.units[1].UnitOrders;auto* next=previous->NextOrder;
+        MexUpgrade::ClearPreview();PutBuilding(world,3,23,20);Aim(world,365,349,3);
+        MexUpgrade::Preview preview;assert(!MexUpgrade::GetPreview(&world.ta,preview));
+        click.fwKeys=keys;
+        if(mode)DispatchRightCommand(nullptr,nullptr,&click);
+        else DispatchSmallMapCommand(nullptr,nullptr,reinterpret_cast<int*>(&click));
+        assert((mode?nativeRightClicks:nativeLeftClicks)==1 && nativeSends==2 && removedOrders==0);
+        assert(world.units[1].UnitOrders==previous && previous->NextOrder==next);
+    }
+    World pointed;PutExtractor(pointed,3,23,18);
+    MexUpgrade::Preview preview;
+    Aim(pointed,328,328,2);assert(MexUpgrade::GetPreview(&pointed.ta,preview));
+    Aim(pointed,376,312,3);assert(MexUpgrade::GetPreview(&pointed.ta,preview) && preview.valid);
+    assert(pointed.candidate().target==&pointed.units[3]); // A compatible extractor becomes the anchor.
+    MOUSEEVENT click;assert(MexUpgrade::TryCommand(&pointed.ta,&click));
+    const auto reclaimed=DestructionTargets(pointed.units[1]);
+    assert(reclaimed.size()==2);
+}
+
+static void TestPreparedBuildingHitParityAndExactType() {
+    for(const char* faction:{"ARM","COR"}) for(bool water:{false,true}) for(int tier:{0,1,2})
+    for(unsigned keys:{0u,MK_SHIFT}) for(bool queued:{false,true}) for(bool previewBeforeClick:{false,true}) {
+        World world;const std::string family=std::string(faction)+(water?"UW":"");
+        const std::string from=family+(tier==1?"MOHO":"MEX");
+        const std::string to=family+(tier==0?"MOHO":"MAS");
+        const int type=tier==0?4:3;
+        Name(world.defs[1],(std::string(faction)+"ACON").c_str());
+        Name(world.defs[3],(family+"MAS").c_str());
+        SelectPreparedExtractor(world,from.c_str(),to.c_str(),type);
+        assert(ProbePreparedExtractorBuild(&world.defs[type],Packed(17,17),1,&world.owner())==1);
+        world.ta.MouseMapPos.X=world.ta.MouseMapPos.Y=328;
+        unsigned message[3]={0,0,0};
+        if(queued)DispatchPreparedExtractorBuild(message);
+        auto* previous=world.units[1].UnitOrders;auto* next=previous?previous->NextOrder:nullptr;
+        const int sends=nativeSends,removals=removedOrders;
+        PutBuilding(world,3,23,20);world.ta.MouseOverUnit=3;
+        if(previewBeforeClick)
+            assert(ProbePreparedExtractorBuild(&world.defs[type],Packed(17,17),1,&world.owner())==0);
+        message[2]=keys;DispatchPreparedExtractorBuild(message);
+        assert(nativeSends==sends && removedOrders==removals && !nativePreparedCommands);
+        assert(preparedCallerAddress==0x004990F6u && world.ta.PrepareOrder_Type==ordertype::BUILD);
+        assert(world.units[1].UnitOrders==previous && (!previous || previous->NextOrder==next));
+        // Moving off the building restores placement and keeps the menu's
+        // exact type, including T2 when this constructor can also build T3.
+        world.ta.MouseOverUnit=0;
+        assert(ProbePreparedExtractorBuild(&world.defs[type],Packed(17,17),1,&world.owner())==1);
+        preparedCallerAddress=0x00498F9Du;message[2]=0;DispatchPreparedExtractorBuild(message);
+        assert(!nativePreparedCommands && preparedCallerAddress==0x00498F9Du);
+        const auto orders=PreparedOrders(world);assert(orders.size()==3 && orders.back()->BuildUnitID==static_cast<unsigned>(type));
+        const auto targets=DestructionTargets(world.units[1]);
+        assert(targets.size()==2 && std::find(targets.begin(),targets.end(),&world.units[3])!=targets.end());
+    }
+    // A stale physical hit must not block unrelated virtual row/grid cells;
+    // their own footprints still determine what is reclaimed.
+    World world;SelectPreparedExtractor(world);PutBuilding(world,3,0,0);PutBuilding(world,4,23,20);
+    world.ta.MouseOverUnit=3;
+    assert(ProbePreparedExtractorBuild(&world.defs[4],Packed(17,17),1,&world.owner())==1);
+    world.ta.MouseMapPos.X=world.ta.MouseMapPos.Y=328;
+    unsigned message[3]={0,0,MK_SHIFT};DispatchPreparedExtractorBuild(message);
+    const auto targets=DestructionTargets(world.units[1]);
+    assert(targets.size()==2 && std::find(targets.begin(),targets.end(),&world.units[4])!=targets.end());
+    assert(std::find(targets.begin(),targets.end(),&world.units[3])==targets.end());
+    assert(PreparedOrders(world).back()->BuildUnitID==4);
+}
+
+static void TestMegamapHoverTargetClickRouting() {
+#if USEMEGAMAP
+    for(int mode:{0,1}) for(unsigned keys:{0u,MK_SHIFT}) for(int reason:{0,1,2}) {
+        World world;world.ta.InterfaceType=mode;world.ta.BuildSpotState=0;
+        MockMegaMap projection;projection.active=true;projection.ground.X=projection.ground.Y=328;projection.ground.Z=77;
+        MockMinimap mini;mini.Controler=&projection;MockGUI gui;gui.myMinimap=&mini;GUIExpander=&gui;
+        MegaMapControl input;input.TAmainStruct_Ptr=&world.ta;input.projection=&projection;
+        MexUpgrade::Preview preview;assert(MexUpgrade::GetPreview(&world.ta,preview) && preview.valid);
+        MOUSEEVENT click;click.Msg=mode?WM_RBUTTONUP:WM_LBUTTONUP;
+        assert(MexUpgrade::TryCommand(&world.ta,&click));
+        auto* previous=world.units[1].UnitOrders;auto* next=previous->NextOrder;
+        const int sends=nativeSends,removals=removedOrders;
+        PutBuilding(world,3,23,20);world.units[3].Health=25;
+        if(reason==1){world.units[3].UnitType=&world.defs[1];world.units[3].UnitID=1;world.units[3].IsUnit=1;}
+        if(reason==2)world.units[3].Owner_PlayerPtr0=&world.ta.Players[1];
+        input.hoveredUnit=3;
+        const bool blockedBuilding=reason!=1;
+        assert(input.UpgradeCommand(mode?WM_RBUTTONUP:WM_LBUTTONUP,keys,183,175)==blockedBuilding);
+        assert(input.moves==1 && world.ta.MouseOverUnit==3);
+        assert(input.SelectState==(blockedBuilding?selectbuttom::none:selectbuttom::down) && !input.OrderIssuedOnDown);
+        assert(nativeSends==sends && removedOrders==removals);
+        assert(world.units[1].UnitOrders==previous && previous->NextOrder==next);
+        assert(MexUpgrade::GetPreview(&world.ta,preview)==blockedBuilding);
+        if(blockedBuilding)assert(!preview.valid && preview.x==360 && preview.y==344);
+        world.ta.MouseOverUnit=0;assert(MexUpgrade::GetPreview(&world.ta,preview)==blockedBuilding);
+        GUIExpander=nullptr;
+    }
+#endif
+}
+
+static void TestPreparedPreviewColorAndRefusedFeedback() {
+    // Private probes do not change a native UI operand; a real prepared
+    // extractor preview resets it even after a yellow mobile-blocker preview.
+    World color;nativeBuildColor=10;checkingSite=true;
+    TestGridSpot_Start_Proc(nullptr);assert(nativeBuildColor==10);checkingSite=false;
+    color.ta.PrepareOrder_Type=ordertype::BUILD;color.ta.BuildUnitID=3;
+    assert(ProbePreparedExtractorBuild(&color.defs[3],Packed(17,17),1,&color.owner())==1);
+    assert(nativeBuildColor==6);
+    nativeBuildColor=10;TestGridSpot_Start_Proc(nullptr);assert(nativeBuildColor==6);
+    for(int failure:{0,1,2,3,4}) {
+        World world;world.ta.PrepareOrder_Type=ordertype::BUILD;world.ta.BuildUnitID=3;
+        // Native preview was valid before the site/queue changed.
+        assert(ProbePreparedExtractorBuild(&world.defs[3],Packed(17,17),1,&world.owner())==1);
+        if(failure==1)gridAllowed=false;
+        if(failure==2)reclaimAllowed=false;
+        if(failure==3)failSendAt=2; // Native build insertion fails: reclaim rolls back.
+        if(failure==4)gridAllowed=false,preparedCallerAddress=0x12345678u; // Unrelated caller is never redirected.
+        unsigned message[3]={0,0,0};DispatchPreparedExtractorBuild(message);
+        assert(!nativePreparedCommands);
+        if(failure==0){assert(nativeSends==2 && preparedCallerAddress==0x00498F9Du);}
+        else{
+            assert(!world.units[1].UnitOrders);
+            assert(preparedCallerAddress==(failure==4?0x12345678u:0x004990F6u));
+            assert(world.ta.PrepareOrder_Type==ordertype::BUILD);
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     assert(argc == 2); config.active = std::string(argv[1]) == "1";
-    assert(!MexUpgrade::Enabled()); // Missing config does not initialize the static cache.
+    assert(!MexUpgrade::Configured() && !MexUpgrade::Enabled()); // Missing config does not initialize the static cache.
     MyConfig = &config;
     const bool enabled = config.active;
-    assert(MexUpgrade::Enabled() == enabled && config.reads == 1);
+    assert(MexUpgrade::Configured() == enabled && !MexUpgrade::Enabled() && config.reads == 1);
+    MexUpgrade::SetHooksReady(true);
+    assert(MexUpgrade::Enabled()==enabled && config.reads==1);
     TestMenuParser();
     TestHumanMenusIndependentOfAiPlans();
     TestInclusiveUnitRanges();
@@ -1718,9 +2011,15 @@ int main(int argc, char** argv) {
         TestPreparedNativeBuildWrappersAndExactSelection();
         TestPreparedFreeGroundAndIneligibleNativeFallback();
         TestPreparedDenseFootprintClearanceAndRejection();
+        TestRequiredHookReadiness();
         TestLargePatchQueuesIndependentQuadrants();
         TestMegamapUsesProjectedGroundDespiteStaleNativeFlags();
         TestActualMegamapReleaseAdapter();
+        TestDocumentedClickContract();
+        TestPreparedPreviewColorAndRefusedFeedback();
+        TestHoverTargetClickRouting();
+        TestMegamapHoverTargetClickRouting();
+        TestPreparedBuildingHitParityAndExactType();
     }
     else {
         World world; _MOUSEEVENT click;
@@ -1738,7 +2037,6 @@ int main(int argc, char** argv) {
 DISABLED_HARNESS = r'''
 #include <cassert>
 #include <iostream>
-#include "OptionalUnitControls.h"
 #include "MexUpgrade.h"
 #if MEX_UPGRADE_ENABLE
 #error "The disabled harness requires extractor upgrades to be excluded"
@@ -1754,7 +2052,8 @@ int main(int argc, char** argv) {
     auto* surface = reinterpret_cast<_OFFSCREEN*>(&sentinel);
     auto* unit = reinterpret_cast<UnitStruct*>(&sentinel);
     auto* order = reinterpret_cast<UnitOrdersStruct*>(&sentinel);
-    assert(!MexUpgrade::Enabled() && !MexUpgrade::CheckingSite());
+    MexUpgrade::SetHooksReady(true);
+    assert(!MexUpgrade::Configured() && !MexUpgrade::Enabled() && !MexUpgrade::CheckingSite());
     assert(!MexUpgrade::TryCommand(ta, mouse));
     bool valid=true;
     assert(!MexUpgrade::ProbePreparedBuild(ta,nullptr,0,0,nullptr,valid) && !valid);
@@ -1787,7 +2086,7 @@ def test_hook_guards():
         result = subprocess.run(compiler + flags, input=strip_includes((DDRAW / "TABugFix.cpp").read_text()),
             text=True, capture_output=True, check=True).stdout
         for symbol in ("MexUpgrade::TryCommand", "DispatchRightCommand",
-            "MexUpgradeRightClick", "MexUpgrade::Enabled", "ProbePreparedExtractorBuild",
+            "MexUpgradeRightClick", "MexUpgrade::Configured", "MexUpgrade::SetHooksReady", "ProbePreparedExtractorBuild",
             "DispatchPreparedExtractorBuild", "MexPreparedPreview", "MexPreparedCommand"):
             assert (symbol in result) == bool(enabled), (symbol, enabled)
         assert "DispatchUpgradeCursor" not in result and "MexUpgradeCursor" not in result
@@ -1798,12 +2097,17 @@ def test_hook_guards():
         assert ("MexUpgrade::CheckingSite" in kickout) == bool(enabled)
         assert ("[MexUpgrade] hooks left=%d right=%d prepared=%d" in result)==bool(enabled)
     hooks=(DDRAW / "TABugFix.cpp").read_text()
+    assert hooks.index("MexUpgrade::SetHooksReady(false);")<hooks.index("if (MexUpgrade::Configured())")
+    assert "const bool ready = SmallMapHooksInstalled && right && prepared;" in hooks
+    assert "MexUpgrade::SetHooksReady(ready);" in hooks
     assert "0x004198C6u" in hooks and "0x00498F98u" in hooks
     atomic=hooks[hooks.index("const size_t firstPreparedHook = m_hooks.size();"):]
     atomic=atomic[:atomic.index("IDDrawSurface::OutptFmtTxt")]
     assert atomic.index("MexPreparedPreview.expected")<atomic.index("installCall(MexPreparedPreview)")
     assert atomic.index("MexPreparedCommand.expected")<atomic.index("installCall(MexPreparedPreview)")
     assert "installCall(MexPreparedPreview) && installCall(MexPreparedCommand)" in atomic
+    assert atomic.index("MexPreparedSuccessBytes")<atomic.index("installCall(MexPreparedPreview)")
+    assert atomic.index("MexPreparedExitBytes")<atomic.index("installCall(MexPreparedPreview)")
     assert "if (!prepared)" in atomic and "m_hooks.resize(firstPreparedHook)" in atomic
     mega = (DDRAW / "MegamapControl.cpp").read_text()
     message = extract(mega, "bool MegaMapControl::Message(")
@@ -1814,7 +2118,7 @@ def test_hook_guards():
     assert call in controlled
     assert controlled.index("xPos= xPos- MegaMapScreen.left;") < controlled.index(call)
     assert controlled.index("yPos= yPos- MegaMapScreen.top;") < controlled.index(call)
-    assert controlled.index(call) < controlled.index("#if DRAWN_MOVE_FORMATIONS_ENABLE")
+    assert controlled.index(call) < controlled.index("switch (Msg)")
     for enabled in (0,1):
         compiled = subprocess.run(shlex.split(os.environ.get("CXX", "g++")) + [
             "-E", "-P", "-x", "c++", "-DUSEMEGAMAP=1", "-DMEX_UPGRADE_ENABLE="+str(enabled), "-"],
@@ -1826,6 +2130,9 @@ def test_hook_guards():
 
 def build_harness(source):
     constants = "\n".join(re.findall(r'^\s*constexpr (?:unsigned|int) k(?:DefinitionEnabled|MaxOrders|MaxUpgradeFootprint|FeedbackTicks)\s*=.*?;', source, re.M))
+    readiness=re.findall(r'^\s*static bool hooksReady = false;',source,re.M)
+    assert len(readiness)==1
+    constants += "\n"+readiness[0]
     table = extract(source, "constexpr UpgradePair kUpgrades[]") + ";"
     table += "\n\n" + extract(source,"struct Upgrade") + ";"
     signatures = (
@@ -1835,7 +2142,8 @@ def build_harness(source):
         "bool ReplacementIntersectsTarget(", "bool CheckReplacementTile(", "bool CheckReplacementSite(",
         "bool FindUpgradeTarget(", "bool PrepareUpgrade(",
         "UnitOrdersStruct* FindReclaim(", "bool IsBuildAt(", "bool IsReplacementBuild(",
-        "bool CancelUpgrade(", "void TagPreparedRotation(", "bool QueueUpgrade(", "bool MexUpgrade::Enabled()",
+        "bool CancelUpgrade(", "void TagPreparedRotation(", "bool QueueUpgrade(", "bool MexUpgrade::Configured()",
+        "bool MexUpgrade::Enabled()", "void MexUpgrade::SetHooksReady(", "bool MexUpgrade::CheckingSite()",
         "bool MexUpgrade::IsQueuedBuild(", "bool MexUpgrade::TryCommand(", "bool MexUpgrade::GetPreview(",
         "bool MexUpgrade::ProbePreparedBuild(", "bool MexUpgrade::TryPreparedBuild(",
         "void MexUpgrade::DrawFeedback(", "void MexUpgrade::OnGameTeardown(", "void MexUpgrade::ClearPreview(",
@@ -1865,7 +2173,9 @@ def build_harness(source):
     evacuation = extract(kickout, "bool ConstructionKickout::CanEvacuate(")
     native_eligibility = extract(kickout, "bool ConstructionKickout::IsUnitControlledByPlayerOrCheats(")
     assert "CanEvacuate(" in native_eligibility and "LocalHumanPlayer_PlayerID" in native_eligibility
-    methods = evacuation + "\n\n" + methods
+    color = extract(kickout, "void ConstructionKickout::ResetBuildSquareColor()")
+    color += "\n" + extract(kickout, "int __stdcall TestGridSpot_Start_Proc(")
+    methods = color + "\n\n" + evacuation + "\n\n" + methods
     site_probe = extract(source,"struct SiteProbe") + ";"
     scratch_bridge = "reinterpret_cast<DWORD*>(0x0051E684u)"
     assert site_probe.count(scratch_bridge)==1
@@ -1878,6 +2188,16 @@ def build_harness(source):
     hooks=(DDRAW / "TABugFix.cpp").read_text()
     wrappers=extract(hooks,"int __stdcall ProbePreparedExtractorBuild(") + "\n" + extract(
         hooks,"void __stdcall DispatchPreparedExtractorBuild(")
+    wrappers += "\n"+extract(hooks,"void __fastcall DispatchSmallMapCommand(")
+    wrappers += "\n"+extract(hooks,"void __fastcall DispatchRightCommand(")
+    for bridge,mock in (
+        ("reinterpret_cast<void (__thiscall*)(void*, int*)>(0x00498F70u)", "MockNativeLeftContext"),
+        ("reinterpret_cast<void (__thiscall*)(void*, MOUSEEVENT*)>(0x00499100u)", "MockNativeRightContext"),
+    ):
+        assert wrappers.count(bridge)==1
+        wrappers=wrappers.replace(bridge,mock)
+    row=extract((DDRAW/"tahook.cpp").read_text(),"bool CTAHook::IsExtractorGridBuild() const")
+    wrappers += "\n"+row
     for bridge,mock in ((
         "reinterpret_cast<int (__stdcall*)(UnitDefStruct*, unsigned, int, PlayerStruct*)>(\n            0x0047D2E0u)",
         "MockNativePreparedProbe"),(
@@ -1906,12 +2226,11 @@ def main():
                 binary = Path(temp) / ("mex_upgrade_" + mod.lower() + str(override))
                 # These extracted-method harnesses omit config.h deliberately;
                 # provide explicit gates instead of inferring profile defaults.
-                flags = ["-DMEX_UPGRADE_ENABLE=" + str(int(compiled)),
-                    "-DDRAWN_MOVE_FORMATIONS_ENABLE=0", "-DGRID_BUILDING_ENABLE=0"]
+                flags = ["-DMEX_UPGRADE_ENABLE=" + str(int(compiled))]
                 subprocess.run(shlex.split(os.environ.get("CXX", "g++")) + [
                     "-std=c++11", "-Wall", "-Wextra", "-Werror", "-g",
                     "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
-                    "-I", str(DDRAW), "-DTDRAW_CONFIG_" + mod, "-DPREPEND_ORDERS_ENABLE=0", "-DCONSTRUCTION_KICKOUT_ENABLE=1",
+                    "-I", str(DDRAW), "-DTDRAW_CONFIG_" + mod, "-DCONSTRUCTION_KICKOUT_ENABLE=1",
                 ] + flags + [str(cpp if compiled else disabled), "-o", str(binary)], check=True)
                 for configured in ("1", "0"):
                     subprocess.run([str(binary), configured], check=True, env=env)
@@ -1921,8 +2240,8 @@ def main():
         subprocess.run(shlex.split(os.environ.get("CXX", "g++")) + [
             "-std=c++11", "-Wall", "-Wextra", "-Werror", "-g",
             "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-I", str(DDRAW),
-            "-DTDRAW_CONFIG_ESCALATION", "-DMEX_UPGRADE_ENABLE=1", "-DPREPEND_ORDERS_ENABLE=0", "-DCONSTRUCTION_KICKOUT_ENABLE=1",
-            "-DDRAWN_MOVE_FORMATIONS_ENABLE=0", "-DGRID_BUILDING_ENABLE=0", "-DUSEMEGAMAP=1",
+            "-DTDRAW_CONFIG_ESCALATION", "-DMEX_UPGRADE_ENABLE=1", "-DCONSTRUCTION_KICKOUT_ENABLE=1",
+            "-DUSEMEGAMAP=1",
             str(cpp), "-o", str(mega_binary),
         ], check=True)
         subprocess.run([str(mega_binary), "1"], check=True, env=env)

@@ -17,7 +17,11 @@ namespace MexUpgrade
         bool valid = false;
     };
 
+    // Startup reads configuration before installing native hooks. User input
+    // and previews stay disabled until every required hook is ready.
+    bool Configured();
     bool Enabled();
+    void SetHooksReady(bool ready);
     bool CheckingSite();
     void OnGameTeardown();
     void ClearPreview();
@@ -27,5 +31,7 @@ namespace MexUpgrade
     bool TryCommand(TAdynmemStruct* ta, const _MOUSEEVENT* mouse);
     bool ProbePreparedBuild(TAdynmemStruct* ta, UnitDefStruct* definition, unsigned packed,
         int ignoredSlot, PlayerStruct* owner, bool& valid);
-    bool TryPreparedBuild(TAdynmemStruct* ta, unsigned keys);
+    // handled distinguishes native fallthrough; applied reports a queued
+    // build/cancellation, so a rejected prepared click can retain build mode.
+    bool TryPreparedBuild(TAdynmemStruct* ta, unsigned keys, bool* applied = nullptr);
 }
