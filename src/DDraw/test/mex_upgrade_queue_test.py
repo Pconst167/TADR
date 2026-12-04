@@ -11,10 +11,10 @@ from mex_upgrade_test import DDRAW, build_harness
 
 CASES = r'''
 static Upgrade TwoBlockerPlan(World& world) {
-    PutBuilding(world,3,17,17); PutBuilding(world,4,23,22);
+    PutExtractor(world,3,23,21,1); PutExtractor(world,4,23,22,1);
     allowedGridSites = {Packed(17,17)};
     auto plan = world.candidate();
-    assert(PrepareUpgrade(world.ta,plan,false) && plan.clearance.size()==2);
+    assert(PrepareCandidate(world.ta,plan,false) && plan.clearance.size()==2);
     return plan;
 }
 static std::vector<UnitOrdersStruct*> QueueNodes(UnitStruct& constructor) {
@@ -54,13 +54,13 @@ static void TestManualAndSharedBlockerOrdersAreIndependent() {
     }
     {
         World world;auto& builder=world.units[1];
-        // A wide windmill straddles two adjacent non-overlapping upgrade footprints.
-        PutBuilding(world,3,23,17,3,1);
-        auto plan=world.candidate();assert(PrepareUpgrade(world.ta,plan,false) && plan.clearance.size()==1);
+        // A lower-tier extractor straddles two adjacent non-overlapping upgrade footprints.
+        PutExtractor(world,3,23,21,3);
+        auto plan=world.candidate();assert(PrepareCandidate(world.ta,plan,false) && plan.clearance.size()==1);
         assert(QueueUpgrade(world.ta,plan,UpgradeActions(builder),false));
         PutExtractor(world,5,26,18);
         Aim(world,440,328,5);auto second=world.candidate();
-        assert(PrepareUpgrade(world.ta,second,false) && second.clearance.size()==1);
+        assert(PrepareCandidate(world.ta,second,false) && second.clearance.size()==1);
         assert(second.clearance[0]==plan.clearance[0]);
         assert(QueueUpgrade(world.ta,second,UpgradeActions(builder),true));
         auto orders=QueueNodes(builder);assert(orders.size()==6);
@@ -100,22 +100,6 @@ static void TestQueueIdentityLifecycleAndBounds() {
     assert(!QueueUpgrade(world.ta,plan,UpgradeActions(builder),true) && nativeSends==before);
     manual->NextOrder=nullptr;
 }
-static void TestUrgentSharedTargetCannotTogglePreviousOrder() {
-#if PREPEND_ORDERS_ENABLE
-    for(bool manualBuild:{false,true}) {
-        World world;auto plan=TwoBlockerPlan(world);auto& builder=world.units[1];
-        Position_Dword position=plan.buildPos;
-        if(manualBuild)position.X+=16; // Native toggle radius includes the boundary, regardless of build type.
-        else {position={};position.X=world.units[3].XPos;position.Y=world.units[3].YPos;}
-        Append(manualBuild?12:11,0,&builder,manualBuild?nullptr:&world.units[3],&position,manualBuild?4:0,0);
-        auto* manual=builder.UnitOrders;const int before=nativeSends;
-        mockPrepending=true;
-        assert(QueueUpgrade(world.ta,plan,UpgradeActions(builder),false));
-        mockPrepending=false;
-        assert(nativeSends==before && builder.UnitOrders==manual && !manual->NextOrder);
-    }
-#endif
-}
 static void TestRestoredClearanceAndExplicitTeardown() {
     World world;auto plan=TwoBlockerPlan(world);auto& builder=world.units[1];
     assert(QueueUpgrade(world.ta,plan,UpgradeActions(builder),false));
@@ -145,18 +129,16 @@ static void TestNoOffFootprintReclaimCanBeQueued() {
     }
 }
 static void TestShiftCancelAfterOldExtractorDisappears() {
-    World world;auto& builder=world.units[1];MexUpgrade::Preview preview;
-    Aim(world,328,328,2);assert(MexUpgrade::GetPreview(&world.ta,preview));
-    _MOUSEEVENT click;assert(MexUpgrade::TryCommand(&world.ta,&click));
+    World world;SelectPreparedExtractor(world,"ARMMOHO","ARMMAS",3);auto& builder=world.units[1];
+    world.ta.MouseMapPos.X=world.ta.MouseMapPos.Y=328;
+    assert(MexUpgrade::TryPreparedBuild(&world.ta,0));
     auto* reclaim=builder.UnitOrders;auto* build=reclaim->NextOrder;
     assert(build && build->BuildUnitID==3);Remove(&builder,reclaim);
     world.old().UnitID=0;world.old().UnitSelected=0;
     for(auto& tile:world.map)if(tile.occupyingUnitNumber==2)tile.occupyingUnitNumber=0;
-    Aim(world,build->Pos.X,build->Pos.Y);world.ta.MouseMapPos.Z=build->Pos.Z;
-    assert(!MexUpgrade::GetPreview(&world.ta,preview));
     assert(MexUpgrade::IsQueuedBuild(&world.ta,&builder,nullptr));
-    const int sends=nativeSends;click.fwKeys=MK_SHIFT;
-    assert(MexUpgrade::TryCommand(&world.ta,&click));
+    const int sends=nativeSends;
+    assert(MexUpgrade::TryPreparedBuild(&world.ta,MK_SHIFT));
     assert(!builder.UnitOrders && nativeSends==sends && upgradeBatches.empty());
 }
 
@@ -173,7 +155,7 @@ static void TestRestoredBuildProtectedAfterOldExtractorGone() {
 }
 static void TestPreparedEveryPartialFailureRollsBack() {
     for(int failure=1;failure<=4;++failure)for(bool queued:{false,true}) {
-        World world;SelectPreparedExtractor(world);PutBuilding(world,3,23,22);PutExtractor(world,5,17,17,2);
+        World world;SelectPreparedExtractor(world);PutExtractor(world,3,23,22,1);PutExtractor(world,5,17,17,2);
         auto& builder=world.units[1];UnitOrdersStruct* manual=nullptr;
         if(queued){Position_Dword position={};Append(99,0,&builder,nullptr,&position,0,0);manual=builder.UnitOrders;}
         failSendAt=nativeSends+failure;world.ta.MouseMapPos.X=world.ta.MouseMapPos.Y=328;
@@ -198,30 +180,17 @@ static void TestPreparedExactCancellationAndOldGone() {
     assert(nativeSends==sends && nativePreparedCommands==0);
     assert(orders.size()==2 && orders[0]==secondReclaim && orders[1]==secondBuild);
 }
-static void TestPreparedUrgentDuplicateKeepsPreviousQueue() {
-#if PREPEND_ORDERS_ENABLE
-    World world;SelectPreparedExtractor(world);auto& builder=world.units[1];
-    Position_Dword position={};position.X=position.Y=328;
-    Append(12,0,&builder,nullptr,&position,4,0);auto* manual=builder.UnitOrders;
-    const int sends=nativeSends;world.ta.MouseMapPos.X=world.ta.MouseMapPos.Y=328;
-    unsigned message[3]={0,0,MK_SHIFT|MK_CONTROL};DispatchPreparedExtractorBuild(message);
-    assert(!mockPrepending && nativePreparedCommands==0 && nativeSends==sends);
-    assert(builder.UnitOrders==manual && !manual->NextOrder);
-#endif
-}
 static void TestFocusedClearanceQueues() {
     TestClearanceBatchOrderAndCancellation();
     TestManualAndSharedBlockerOrdersAreIndependent();
     TestEveryPartialFailureRollsBackDestruction();
     TestQueueIdentityLifecycleAndBounds();
-    TestUrgentSharedTargetCannotTogglePreviousOrder();
     TestRestoredClearanceAndExplicitTeardown();
     TestRestoredBuildProtectedAfterOldExtractorGone();
     TestNoOffFootprintReclaimCanBeQueued();
     TestShiftCancelAfterOldExtractorDisappears();
     TestPreparedEveryPartialFailureRollsBack();
     TestPreparedExactCancellationAndOldGone();
-    TestPreparedUrgentDuplicateKeepsPreviousQueue();
     std::cout<<"Clearance batches: ordering, shared/manual nodes, rollback and lifecycle passed\n";
 }
 '''
@@ -230,39 +199,22 @@ static void TestFocusedClearanceQueues() {
 def main():
     harness = build_harness((DDRAW / "MexUpgrade.cpp").read_text())
     harness = harness.replace("int main(int argc, char** argv) {", CASES + "\nint main(int argc, char** argv) {", 1)
-    harness = harness.replace("        TestUpgradePreviewStateAndContext();", "        TestUpgradePreviewStateAndContext();\n        TestFocusedClearanceQueues();", 1)
-    # Model prepend's native idle append fallback to test duplicate refusal.
-    stubs = """
-static bool mockPrepending=false;
-namespace PrependOrders {
-bool Active(){return mockPrepending;}
-bool ModifierDown(){return false;}
-bool ModifierForMouse(unsigned keys){return (keys&(MK_SHIFT|MK_CONTROL))==(MK_SHIFT|MK_CONTROL);}
-struct Batch {
-    bool previous;
-    Batch(bool active,bool):previous(mockPrepending){mockPrepending=active||previous;}
-    ~Batch(){mockPrepending=previous;}
-};
-}
-"""
-    harness = harness.replace("// PRODUCTION_CONSTANTS_AND_TABLE", "")
-    harness = harness.replace("bool UpgradeControlHeld(", stubs + "\nbool UpgradeControlHeld(", 1)
+    harness = harness.replace("        TestMenuPlacementOnlyAndEligibility();", "        TestMenuPlacementOnlyAndEligibility();\n        TestFocusedClearanceQueues();", 1)
     with tempfile.TemporaryDirectory(prefix="mex-clearance-queue-") as temp:
         cpp = Path(temp) / "queue.cpp"
         cpp.write_text(harness)
         env = os.environ.copy()
         env["ASAN_OPTIONS"] = env.get("ASAN_OPTIONS", "") + ":detect_leaks=0"
-        for prepend in (0, 1):
-            binary = Path(temp) / ("queue-" + str(prepend))
-            subprocess.run(shlex.split(os.environ.get("CXX", "g++")) + [
-                "-std=c++11", "-Wall", "-Wextra", "-Werror", "-g",
-                "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
-                "-I", str(DDRAW), "-DTDRAW_CONFIG_ESCALATION", "-DMEX_UPGRADE_ENABLE=1",
-                "-DPREPEND_ORDERS_ENABLE=" + str(prepend), "-DCONSTRUCTION_KICKOUT_ENABLE=1", "-DDRAWN_MOVE_FORMATIONS_ENABLE=0",
-                "-DGRID_BUILDING_ENABLE=0", str(cpp), "-o", str(binary),
-            ], check=True)
-            for enabled in ("1", "0"):
-                subprocess.run([str(binary), enabled], check=True, env=env)
+        binary = Path(temp) / "queue"
+        subprocess.run(shlex.split(os.environ.get("CXX", "g++")) + [
+            "-std=c++11", "-Wall", "-Wextra", "-Werror", "-g",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            "-I", str(DDRAW), "-DMEX_UPGRADE_ENABLE=1", "-DCONSTRUCTION_KICKOUT_ENABLE=1",
+            str(cpp), "-o", str(binary),
+        ], check=True)
+        for enabled in ("1", "0"):
+            subprocess.run([str(binary), enabled], check=True, env=env)
+
 
 
 if __name__ == "__main__":

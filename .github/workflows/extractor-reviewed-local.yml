@@ -18,6 +18,7 @@ jobs:
           python3 src/DDraw/test/mex_upgrade_test.py
           python3 src/DDraw/test/mex_upgrade_grid_io_test.py
           python3 src/DDraw/test/prepend_orders_adapter_test.py
+          python3 src/DDraw/test/mex_upgrade_queue_test.py
   windows:
     runs-on: windows-latest
     steps:
@@ -39,7 +40,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
           python src/DDraw/test/verify_player_upgrades.py src/DDraw/Public/tdraw.dll --mask 127
           if ($LASTEXITCODE -ne 0) { throw 'Combined upgrade selection failed' }
-          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert b'[ShootAllHotkey] build=alt-p-v2' in b; assert b'[MexUpgrade] test=pr65-9020904-blocked-buildings' in b"
+          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert b'[ShootAllHotkey] build=alt-p-v2' in b; assert b'[MexUpgrade] build=menu-placement-v2' in b"
           if ($LASTEXITCODE -ne 0) { throw 'Reviewed extractor or ShootAll marker missing' }
           python src/DDraw/tools/check_win7_imports.py src/DDraw/Public/tdraw.dll
           if ($LASTEXITCODE -ne 0) { throw 'Windows 7 imports failed' }

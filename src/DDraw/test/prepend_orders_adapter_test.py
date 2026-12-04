@@ -260,10 +260,7 @@ struct Finally { std::function<void()> cleanup; ~Finally() { cleanup(); } };
 // PRODUCTION_MODULE
 
 namespace MexControlTest {
-// PRODUCTION_MEX_HELPER
 bool QueueAsAppend(unsigned keys) {
-    struct { unsigned fwKeys; } event={keys};
-    const auto* mouse=&event;
     // PRODUCTION_MEX_SHIFT
     return shift;
 }
@@ -290,20 +287,6 @@ static void MockLeftClick(void* receiver,int* mouse) {
 }
 static void MockRightClick(void* receiver,MOUSEEVENT* mouse) {
     ++rightClicks; lastReceiver=receiver; IssueNativeClick(mouse);
-}
-namespace MexUpgrade {
-    static bool TryCommand(TAdynmemStruct*,const MOUSEEVENT* mouse) {
-        ++mexClicks;
-        if (!mexHandles || !mouse || MexControlTest::UpgradeControlHeld(mouse->fwKeys)) return false;
-        ++mexHandledClicks;
-        for (std::size_t i=0;i<clickKinds.size();++i) {
-            Position_Dword p; p.X=static_cast<unsigned short>(mouse->X+i*32); p.Y=static_cast<unsigned short>(mouse->Y);
-            auto* target=clickKinds[i]==ordertype::BUILD ? nullptr : clickTarget;
-            PrependOrders::Dispatch(Action(clickKinds[i]),i ? 1 : MexControlTest::QueueAsAppend(mouse->fwKeys),
-                clickUnit,target,&p,static_cast<int>(70+i),0);
-        }
-        return true;
-    }
 }
 namespace MouseConsumerTest {
 // PRODUCTION_CLICK_WRAPPERS
@@ -400,12 +383,7 @@ static void TestNativeInputReadiness() {
         MouseConsumerTest::DispatchRightCommand(nullptr,nullptr,&event);
         assert(sent.size()==2 && sent[0].shift==1 && sent[1].shift==1);
         assert(world.actor().UnitOrders==current && removed==0 && allocationCalls==0 && warnings==0);
-#if MEX_UPGRADE_ENABLE
-        // A prepend installation problem does not disable the separate mex route.
-        sent.clear(); mexHandles=true; event.fwKeys=0;
-        MouseConsumerTest::DispatchRightCommand(nullptr,nullptr,&event);
-        assert(mexHandledClicks==1 && sent.size()==1 && sent.front().shift==0);
-#endif
+
     }
     Reset(); Scenario world; configuration.active=FALSE;
     PrependOrders::SetInputHooksReady(false);
@@ -481,25 +459,17 @@ static void TestPreflightAndConfiguration() {
         PrependOrders::Install(); assert(!PrependOrders::ModifierDown());
         pressedKeys.insert(VK_MENU); assert(PrependOrders::ModifierDown() && PrependOrders::ModifierKey(VK_MENU)); }
 }
-static void TestMexChordKeepsNativeShiftAppend() {
+static void TestPreparedMexShiftAndPrepend() {
     Reset(); Scenario world; PrependOrders::Install();
-    pressedKeys={VK_CONTROL};
-    assert(!PrependOrders::ModifierDown() && MexControlTest::UpgradeControlHeld());
-    assert(MexControlTest::UpgradeControlHeld(MK_CONTROL));
-    pressedKeys={VK_SHIFT};
-    assert(!PrependOrders::ModifierDown() && !MexControlTest::UpgradeControlHeld());
+    pressedKeys.clear();
     assert(MexControlTest::QueueAsAppend(MK_SHIFT));
-    assert(MexControlTest::UpgradeControlHeld(MK_CONTROL)); // Event Ctrl also bypasses without the chord.
-    pressedKeys={VK_CONTROL,VK_SHIFT};
-    assert(PrependOrders::ModifierDown());
-    assert(!MexControlTest::UpgradeControlHeld() && !MexControlTest::UpgradeControlHeld(MK_CONTROL|MK_SHIFT));
     assert(!MexControlTest::QueueAsAppend(MK_CONTROL|MK_SHIFT));
-    pressedKeys.clear();
-    assert(!PrependOrders::ModifierDown() && PrependOrders::ModifierForMouse(MK_CONTROL|MK_SHIFT));
-    assert(!MexControlTest::UpgradeControlHeld(MK_CONTROL|MK_SHIFT));
-    assert(!MexControlTest::QueueAsAppend(MK_CONTROL|MK_SHIFT)); // The saved click outlives its keys.
-    pressedKeys.clear();
-    assert(!MexControlTest::UpgradeControlHeld() && !MexControlTest::QueueAsAppend(0));
+    assert(!MexControlTest::QueueAsAppend(0));
+    {
+        PrependOrders::Batch batch(true);
+        assert(!MexControlTest::QueueAsAppend(MK_SHIFT));
+    }
+    assert(MexControlTest::QueueAsAppend(MK_SHIFT));
 }
 static void ConsumeClick(MOUSEEVENT& mouse,bool right) {
     void* receiver=reinterpret_cast<void*>(0x1234);
@@ -572,51 +542,9 @@ static void TestDeferredMexAndMarginInterceptorsRemainActive() {
     smallMap=true; world.state.BuildSpotState=0;
     ConsumeClick(mouse,false);
     assert(world.actor().UnitOrders==old && leftClicks==0 && mexClicks==0 && removed==0);
-    smallMap=false;
-#if MEX_UPGRADE_ENABLE
-    mexHandles=true; clickKinds={ordertype::RECLAIM,ordertype::BUILD};
-    ConsumeClick(mouse,false);
-    assert(Commands(world.actor())==std::vector<unsigned>({Action(ordertype::RECLAIM),Action(ordertype::BUILD),Action(ordertype::MOVE)}));
-    assert(leftClicks==0 && mexClicks==1 && removed==1 && sent.empty());
-#endif
 }
-static void TestDeferredMexDoesNotBorrowCurrentPhysicalChord() {
-#if MEX_UPGRADE_ENABLE
-    for (bool right:{false,true}) {
-        Reset(); Scenario world; PrependOrders::Install();
-        auto* old=world.Order(ordertype::MOVE,111); world.actor().UnitOrders=old;
-        clickUnit=&world.actor(); clickTarget=&world.units[7]; mexHandles=true;
-        clickKinds={ordertype::RECLAIM,ordertype::BUILD};
-        MOUSEEVENT saved; saved.Msg=right ? WM_RBUTTONDOWN : WM_LBUTTONUP;
-        saved.X=500; saved.Y=600; saved.fwKeys=MK_SHIFT;
-        assert(PrependOrders::ModifierDown() && !PrependOrders::ModifierForMouse(saved.fwKeys));
-        assert(!MexControlTest::UpgradeControlHeld(saved.fwKeys));
-        assert(MexControlTest::QueueAsAppend(saved.fwKeys));
-        ConsumeClick(saved,right);
-        assert(world.actor().UnitOrders==old && removed==0 && sent.size()==2);
-        assert(sent[0].shift==1 && sent[1].shift==1 && mexHandledClicks==1);
-        assert(leftClicks+rightClicks==0 && !PrependOrders::Active());
 
-        sent.clear(); clickKinds={ordertype::MOVE}; saved.fwKeys=MK_CONTROL;
-        assert(MexControlTest::UpgradeControlHeld(saved.fwKeys));
-        ConsumeClick(saved,right);
-        assert(mexHandledClicks==1 && leftClicks+rightClicks==1 && sent.size()==1);
-        assert(world.actor().UnitOrders==old && removed==0);
-    }
-    Reset(); Scenario world; PrependOrders::Install();
-    world.actor().UnitOrders=world.Order(ordertype::MOVE,111);
-    clickUnit=&world.actor(); clickTarget=&world.units[7]; mexHandles=true;
-    clickKinds={ordertype::RECLAIM,ordertype::BUILD}; pressedKeys.clear();
-    MOUSEEVENT synthetic; synthetic.Msg=WM_LBUTTONUP; synthetic.fwKeys=MK_SHIFT;
-    {
-        PrependOrders::Batch outer(true); assert(PrependOrders::Active());
-        ConsumeClick(synthetic,false);
-        assert(Commands(world.actor())==std::vector<unsigned>({Action(ordertype::RECLAIM),Action(ordertype::BUILD),Action(ordertype::MOVE)}));
-        assert(removed==1 && sent.empty() && PrependOrders::Active());
-    }
-    assert(!PrependOrders::Active());
-#endif
-}
+
 static void TestNativePassthrough() {
     Reset(); Scenario world;
     Position_Dword p; p.X=123; p.z_=456; p.Y=789;
@@ -878,12 +806,11 @@ static void TestFailedBatchCannotQueueItsTail() {
 int main() {
 #if PREPEND_ORDERS_ENABLE
     assert(!inputHooksReady); // Never arm a partially installed feature by default.
-    TestNativeInputReadiness(); TestInstallAndControls(); TestPreflightAndConfiguration(); TestMexChordKeepsNativeShiftAppend(); TestNativePassthrough();
+    TestNativeInputReadiness(); TestInstallAndControls(); TestPreflightAndConfiguration(); TestPreparedMexShiftAndPrepend(); TestNativePassthrough();
     TestRealIdleHandlersUseNativeAppend(); TestIdleFallbackStaysPerUnitForTheWholeBatch();
     TestIdleNameDoesNotAdmitActiveOrInvalidQueues();
     TestDeferredClickAfterInputAndKeyRelease(); TestUnmarkedDeferredClickRetainsNativeBehavior();
     TestDeferredBlocksAndIndependentClicks(); TestDeferredMexAndMarginInterceptorsRemainActive();
-    TestDeferredMexDoesNotBorrowCurrentPhysicalChord();
     TestNativeByteActionABI(); TestActionClassificationCannotEditDestinations();
     TestMoveAndBatchOrder(); TestKnownUserBitFourCanResumeFresh();
     TestBuildResumptionAndRotation(); TestRefusalAndStaleIdentity();
@@ -893,7 +820,7 @@ int main() {
     Reset(); Scenario world;
     PrependOrders::Install(); assert(!PrependOrders::ModifierDown() && !PrependOrders::ModifierKey(VK_SPACE));
     assert(!PrependOrders::KeyMessage(WM_KEYDOWN,VK_SPACE) && !PrependOrders::CommandMessage(WM_LBUTTONDOWN));
-    assert(MexControlTest::UpgradeControlHeld(MK_CONTROL) && MexControlTest::QueueAsAppend(MK_SHIFT));
+    assert(MexControlTest::QueueAsAppend(MK_SHIFT));
     { PrependOrders::Batch batch(true); Dispatch(world.actor()); }
     assert(sent.size()==1 && sent.front().shift==0 && allocations.empty());
     std::cout << "Compiled-out prepend adapter preserves native dispatch\n";
@@ -927,12 +854,11 @@ def prepare_source():
     header = re.sub(r'^\s*(?:#include[^\n]*|#pragma once)\s*$', '', header, flags=re.M)
     header = header.replace('typedef struct _Position_Dword Position_Dword;', '')
     mex = (DDRAW / 'MexUpgrade.cpp').read_text()
-    control = extract(mex, 'bool UpgradeControlHeld(')
-    shifts = re.findall(r'const bool shift =.*?;', extract(mex, 'bool MexUpgrade::TryCommand('), re.S)
+    shifts = re.findall(r'const bool shift =.*?;', extract(mex, 'bool MexUpgrade::TryPreparedBuild('), re.S)
     assert len(shifts) == 1
     hooks = (DDRAW / 'TABugFix.cpp').read_text().lstrip('\ufeff')
     wrappers = extract(hooks, 'void __fastcall DispatchSmallMapCommand(')
-    wrappers += '\n#if MEX_UPGRADE_ENABLE || PREPEND_ORDERS_ENABLE\n'
+    wrappers += '\n#if PREPEND_ORDERS_ENABLE\n'
     wrappers += extract(hooks, 'void __fastcall DispatchRightCommand(') + '\n#endif\n'
     for bridge, mock in (
         ('reinterpret_cast<void (__thiscall*)(void*, int*)>(0x00498F70u)', 'MockLeftClick'),
@@ -941,7 +867,7 @@ def prepare_source():
         assert wrappers.count(bridge) == 1
         wrappers = wrappers.replace(bridge, mock)
     return (HARNESS.replace('// PRODUCTION_HEADER', header).replace('// PRODUCTION_MODULE', source)
-        .replace('// PRODUCTION_MEX_HELPER', control).replace('// PRODUCTION_MEX_SHIFT', shifts[0])
+        .replace('// PRODUCTION_MEX_SHIFT', shifts[0])
         .replace('// PRODUCTION_CLICK_WRAPPERS', wrappers))
 
 
@@ -982,14 +908,14 @@ def test_input_integration(compiler):
             '-DPREPEND_ORDERS_ENABLE=' + str(enabled), '-'], input=mex, text=True,
             capture_output=True, check=True).stdout
         assert ('const Dispatch Send = &PrependOrders::Dispatch;' in output) == bool(enabled)
-        assert ('&& !PrependOrders::ModifierForMouse(mouse->fwKeys)' in output) == bool(enabled)
+        assert ('&& !PrependOrders::ModifierForMouse(keys)' in output) == bool(enabled)
     hooks = (DDRAW / 'TABugFix.cpp').read_text().lstrip('\ufeff')
     hooks = re.sub(r'^\s*#include[^\n]*$', '', hooks, flags=re.M)
     for prepend, mex_enabled in ((0,0),(0,1),(1,0),(1,1)):
         output = subprocess.run(compiler + ['-E','-P','-x','c++',
             '-DMEX_UPGRADE_ENABLE='+str(mex_enabled), '-DPREPEND_ORDERS_ENABLE='+str(prepend), '-'],
             input=hooks, text=True, capture_output=True, check=True).stdout
-        assert ('void __fastcall DispatchRightCommand(' in output) == bool(prepend or mex_enabled)
+        assert ('void __fastcall DispatchRightCommand(' in output) == bool(prepend)
         assert 'void __cdecl DispatchUpgradeCursor(' not in output
         assert ('PrependOrders::ModifierForMouse' in output) == bool(prepend)
         assert ('PrependOrders::SetInputHooksReady(SmallMapHooksInstalled && right);' in output) == bool(prepend)

@@ -33,11 +33,11 @@ public:
 	bool Message(HWND WinProcWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 	void RefreshMouseHover (void);
 
-#if ALLIED_CURSORS_ENABLE || MEX_UPGRADE_ENABLE
+#if ALLIED_CURSORS_ENABLE
     // Passive projection: never moves the visible pointer or issues commands.
     bool CursorGroundPoint(Position_Dword* point, int screenX, int screenY);
 #endif
-#if ALLIED_CURSORS_ENABLE || MEX_UPGRADE_ENABLE
+#if ALLIED_CURSORS_ENABLE
     bool CursorScreenPoint(POINT* screen, RECT* clip, const Position_Dword& point);
 #endif
 
@@ -73,9 +73,6 @@ public:
 
 	void Set (int VirtualKey);
 private:
-#if MEX_UPGRADE_ENABLE
-    bool UpgradeCommand(UINT message, WPARAM keys, int x, int y);
-#endif
 	BOOL RightDown (int x, int y, bool shift);
 	BOOL RightUp (int x, int y, bool shift);
 	BOOL LeftDown (int x, int y, bool shift);

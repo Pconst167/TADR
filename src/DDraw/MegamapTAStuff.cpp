@@ -14,10 +14,7 @@
 #include "AlliedBuildQueueSync.h"
 #include "UnitStatsPanel.h"
 #include "AlliedCursorDraw.h"
-#if MEX_UPGRADE_ENABLE
-#include "MexUpgrade.h"
-#include "buildghost.h"
-#endif
+
 
 
 #include "MegamapControl.h"
@@ -332,15 +329,8 @@ void MegamapTAStuff::BlitTAGameStuff(LPDIRECTDRAWSURFACE DestSurf, BOOL DrawTASt
 #else
     const bool drawCursors = false;
 #endif
-#if MEX_UPGRADE_ENABLE
-    TAdynmemStruct* upgradeWorld = *TAmainStruct_PtrPtr;
-    MexUpgrade::Preview upgradePreview;
-    const bool drawUpgrade = !DrawTAStuff && !DrawOrder && upgradeWorld && DataShare
-        && DataShare->TAProgress == TAInGame && MexUpgrade::GetPreview(upgradeWorld, upgradePreview);
-#else
-    const bool drawUpgrade = false;
-#endif
-    if (DrawTAStuff || DrawOrder || drawCursors || drawUpgrade)
+
+    if (DrawTAStuff || DrawOrder || drawCursors)
     {
         DDSURFACEDESC ddsd;
         DDRAW_INIT_STRUCT(ddsd);
@@ -364,21 +354,7 @@ void MegamapTAStuff::BlitTAGameStuff(LPDIRECTDRAWSURFACE DestSurf, BOOL DrawTASt
             {
                 LockBlit_MEGA(ddsd.lpSurface, ddsd.dwWidth, ddsd.dwHeight, ddsd.lPitch);
             }
-#if MEX_UPGRADE_ENABLE
-            TAdynmemStruct* upgradeTa = *TAmainStruct_PtrPtr;
-            if (upgradeTa && upgradeTa == upgradeWorld && DataShare
-                && DataShare->TAProgress == TAInGame && ddsd.ddpfPixelFormat.dwRGBBitCount == 8)
-            {
-                OFFSCREEN upgradeSurface = {};
-                upgradeSurface.Width = ddsd.dwWidth;
-                upgradeSurface.Height = ddsd.dwHeight;
-                upgradeSurface.lPitch = ddsd.lPitch;
-                upgradeSurface.lpSurface = ddsd.lpSurface;
-                upgradeSurface.ScreenRect = {0, 0, static_cast<long>(ddsd.dwWidth) - 1,
-                    static_cast<long>(ddsd.dwHeight) - 1};
-                CBuildGhost::GetInstance()->RenderMexUpgradePreview(&upgradeSurface, true);
-            }
-#endif
+
 #if ALLIED_CURSORS_ENABLE
             // A native overlay lock may yield across a game/menu transition.
             TAdynmemStruct* ta = *TAmainStruct_PtrPtr;
