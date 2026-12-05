@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""Execute reviewed selection/card bytes through the real Win32 hook library.
+
+Requires the existing Win32 MSVC environment. No game is launched or attached.
+The test executable lives at 0x10000000; VirtualAlloc reserves fixture memory
+at the retail addresses. Only the selection section and card acceptance test
+execute there, ending at harmless test RET instructions. This is not a test
+of construction, rendering, production queues or multiplayer simulation.
+
+--emit DIRECTORY writes the generated files without requiring Windows, for
+inspection. Normal execution compiles and runs the fixture using cl.
+"""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from factory_prequeue_test import SPANS
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# Literal independent disassembly: 48AE13..48AE5E, followed by a test RET.
+TICK_ADDRESS = 0x0048AE13
+TICK = bytes.fromhex('''
+    8b 8e 10 01 00 00 f6 c1 10 74 41 f6 c1 20 74 33
+    d9 86 04 01 00 00 d8 1d 48 d7 4f 00 df e0 f6 c4 40
+    74 20 8b 86 fb 00 00 00 85 c0 75 16 8b 86 86 00
+    00 00 85 c0 74 15 f7 80 10 01 00 00 00 00 00 40
+    75 09 83 e1 ef 89 8e 10 01 00 00 c3
+''')
+# Actual card test. Its native rejection branch targets 41AC73.
+CARD_ADDRESS = 0x0041ABD9
+CARD = bytes.fromhex('8b 8d 10 01 00 00 c1 e9 04 f6 c1 01 0f 84 88 00 00 00')
+
+
+def adapted_production():
+    source = (ROOT / 'FactoryPrequeue.cpp').read_text(encoding='utf-8')
+    # Keep native packing assertions, SEH, eligibility and routers intact.
+    return '\n'.join(line for line in source.splitlines()
+                     if not line.startswith('#include'))
+
+
+HARNESS = r'''
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <iterator>
+#include <memory>
+#include <vector>
+#include "hook/hook.h"
+#include "FactoryPrequeue.h"
+static_assert(sizeof(void*)==4,"Use the Win32 MSVC environment");
+constexpr int TAInGame=6,Player_LocalHuman=1;
+constexpr unsigned WATCH=0x40,builder=0x40;
+struct PlayerInfo {unsigned PropertyMask=0;};
+struct PlayerStruct {
+    int PlayerActive=1,My_PlayerType=Player_LocalHuman;
+    ::PlayerInfo* PlayerInfo=nullptr;
+};
+#pragma pack(push,1)
+struct UnitDefStruct {
+    BYTE toGui[0x22e]={};BYTE GUINum=1,bmcode=0;
+    BYTE toFlags[0x241-0x230]={};unsigned UnitTypeMask_0=builder;
+    BYTE tail[4]={};
+};
+struct UnitStruct {
+    int IsUnit=0;BYTE toOrders[0x5c-4]={};void* UnitOrders=nullptr;
+    BYTE toTransport[0x86-0x60]={};UnitStruct* Transporter=nullptr;
+    BYTE toType[0x92-0x8a]={};UnitDefStruct* UnitType=nullptr;
+    PlayerStruct* Owner_PlayerPtr0=nullptr;void* script=nullptr;void* object=nullptr;
+    DWORD order=0;short UnitID=1,UnitInGameIndex=1;
+    BYTE toCooldown[0xfb-0xaa]={};DWORD TransferCooldown=0;
+    BYTE cOwnerID=1;BYTE toNano[4]={};float Nanoframe=0.75f;
+    short Health=1;BYTE toState[6]={};DWORD UnitSelected=0x30000030u;
+    BYTE tail[4]={};
+};
+#pragma pack(pop)
+static_assert(sizeof(UnitDefStruct)==0x249,"Native definition stride");
+static_assert(offsetof(UnitStruct,Transporter)==0x86,"Native transport field");
+static_assert(offsetof(UnitStruct,TransferCooldown)==0xfb,"Native transfer cooldown");
+struct TAdynmemStruct {
+    UnitStruct* BeginUnitsArray_p=nullptr;UnitStruct* EndOfUnitsArray_p=nullptr;
+    UnitDefStruct* UnitDef=nullptr;unsigned UNITINFOCount=0;
+    int GameTime=100;char LocalHumanPlayer_PlayerID=1;
+    PlayerStruct Players[10];
+};
+struct Shared {int TAProgress=TAInGame;bool PlayingDemo=false;int ehaOff=0;} shared;
+Shared* DataShare=&shared;
+TAdynmemStruct* currentWorld=nullptr;
+TAdynmemStruct** TAmainStruct_PtrPtr=&currentWorld;
+struct IDDrawSurface {static void OutptTxt(const char* text){std::puts(text);}};
+
+// PRODUCTION
+
+struct NativeSpan {unsigned address;const BYTE* bytes;std::size_t size;};
+// SPAN_ARRAYS
+const NativeSpan nativeSpans[]={
+// SPAN_TABLE
+};
+static const BYTE tickBytes[]={// TICK_BYTES
+};
+static const BYTE cardBytes[]={// CARD_BYTES
+};
+static void* tickEntry=reinterpret_cast<void*>(0x0048ae13u);
+static void* cardEntry=reinterpret_cast<void*>(0x0041abd9u);
+static DWORD beforeEsp=0,afterEsp=0;
+static DWORD resultEsi=0,resultEbp=0,resultEbx=0,resultEdi=0,resultEdx=0,resultEcx=0;
+
+// A real native CALL enters the mapped instructions. Sentinel registers and
+// stack capture catch corruption by the hook wrapper/relocated fallback.
+__declspec(naked) void __cdecl RunTick(UnitStruct*) {
+    __asm {
+        pushad
+        pushfd
+        mov esi,dword ptr [esp+40]
+        mov ebp,0x12345678
+        mov ebx,0x23456789
+        mov edi,0x3456789a
+        mov edx,0x456789ab
+        mov ecx,0x56789abc
+        mov eax,0x6789abcd
+        mov beforeEsp,esp
+        call dword ptr [tickEntry]
+        mov afterEsp,esp
+        mov resultEsi,esi
+        mov resultEbp,ebp
+        mov resultEbx,ebx
+        mov resultEdi,edi
+        mov resultEdx,edx
+        mov resultEcx,ecx
+        popfd
+        popad
+        ret
+    }
+}
+__declspec(naked) DWORD __cdecl RunCard(UnitStruct*) {
+    __asm {
+        pushad
+        pushfd
+        mov ebp,dword ptr [esp+40]
+        call dword ptr [cardEntry]
+        mov dword ptr [esp+32],eax
+        popfd
+        popad
+        ret
+    }
+}
+
+template<class T>std::vector<BYTE> Image(const T& value){
+    const auto* bytes=reinterpret_cast<const BYTE*>(&value);
+    return {bytes,bytes+sizeof(value)};
+}
+void Flush(){assert(FlushInstructionCache(GetCurrentProcess(),nullptr,0));}
+
+struct Fixture {
+    TAdynmemStruct world;UnitStruct units[4];UnitDefStruct definitions[3];PlayerInfo info;
+    Fixture(){
+        world.BeginUnitsArray_p=units;world.EndOfUnitsArray_p=units+3;
+        world.UnitDef=definitions;world.UNITINFOCount=3;
+        world.Players[1].PlayerInfo=&info;
+        for(unsigned i=1;i<4;++i){
+            units[i].UnitInGameIndex=static_cast<short>(i);
+            units[i].UnitType=definitions+1;
+            units[i].Owner_PlayerPtr0=&world.Players[1];
+        }
+        currentWorld=&world;
+    }
+    UnitStruct* Lab(){return units+1;}
+};
+
+void CheckTick(Fixture& fixture,bool selected,unsigned repeats=1){
+    auto* lab=fixture.Lab();
+    const auto ownerBefore=Image(fixture.world.Players[1]);
+    const auto definitionBefore=Image(fixture.definitions[1]);
+    for(unsigned i=0;i<repeats;++i){
+        UnitStruct expected=*lab;
+        if(selected)expected.UnitSelected|=0x10u;
+        else expected.UnitSelected&=~0x10u;
+        WORD fpBefore=0,fpAfter=0;
+        __asm fnstsw fpBefore
+        RunTick(lab);
+        __asm fnstsw fpAfter
+        assert(beforeEsp==afterEsp);
+        assert(resultEsi==reinterpret_cast<DWORD>(lab));
+        assert(resultEbp==0x12345678u&&resultEbx==0x23456789u);
+        assert(resultEdi==0x3456789au&&resultEdx==0x456789abu);
+        assert(resultEcx==expected.UnitSelected);
+        assert((fpBefore&0x3800u)==(fpAfter&0x3800u)); // x87 stack balanced
+        assert(Image(*lab)==Image(expected)); // Nano and all other fields unchanged
+        assert(RunCard(lab)==(selected?1u:0u));
+        assert(Image(fixture.world.Players[1])==ownerBefore);
+        assert(Image(fixture.definitions[1])==definitionBefore);
+    }
+}
+
+void NativeGuards(){
+    {Fixture f;f.Lab()->Nanoframe=0;CheckTick(f,true,100);}
+    {Fixture f;f.Lab()->TransferCooldown=1;CheckTick(f,false);}
+    {Fixture f;f.Lab()->UnitSelected&=~0x20u;CheckTick(f,false);}
+    {Fixture f;f.Lab()->Transporter=f.units+2;CheckTick(f,false);}
+    {Fixture f;f.Lab()->Transporter=f.units+2;
+        f.units[2].UnitSelected|=0x40000000u;CheckTick(f,true);}
+    {Fixture f;f.Lab()->Owner_PlayerPtr0=&f.world.Players[2];CheckTick(f,false);}
+    {Fixture f;f.Lab()->cOwnerID=2;CheckTick(f,false);}
+    {Fixture f;f.Lab()->Health=0;CheckTick(f,false);}
+    {Fixture f;f.Lab()->UnitSelected&=~0x10000000u;CheckTick(f,false);}
+    {Fixture f;f.Lab()->UnitSelected|=0x4000u;CheckTick(f,false);}
+    {Fixture f;f.Lab()->IsUnit=1;CheckTick(f,false);}
+    {Fixture f;f.definitions[1].bmcode=1;CheckTick(f,false);}
+    {Fixture f;f.definitions[1].GUINum=0;CheckTick(f,false);}
+    {Fixture f;f.definitions[1].UnitTypeMask_0=0;CheckTick(f,false);}
+    {Fixture f;f.info.PropertyMask=WATCH;CheckTick(f,false);}
+    {Fixture f;f.Lab()->UnitSelected&=~0x10u;CheckTick(f,false);}
+}
+
+int main(){
+    auto* memory=static_cast<BYTE*>(VirtualAlloc(reinterpret_cast<void*>(0x00400000u),
+        0x200000,MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE));
+    assert(memory==reinterpret_cast<BYTE*>(0x00400000u));
+    std::memset(memory,0xcc,0x200000);
+    for(const auto& span:nativeSpans)std::memcpy(reinterpret_cast<void*>(span.address),span.bytes,span.size);
+    // The only test changes to retail flow are RET endpoints and card result
+    // markers, after the literal reviewed instructions under test.
+    std::memcpy(reinterpret_cast<void*>(0x0048ae13u),tickBytes,sizeof(tickBytes));
+    std::memcpy(reinterpret_cast<void*>(0x0041abd9u),cardBytes,sizeof(cardBytes));
+    const BYTE accepted[]={0xb8,0x01,0,0,0,0xc3};
+    const BYTE rejected[]={0x31,0xc0,0xc3};
+    std::memcpy(reinterpret_cast<void*>(0x0041abebu),accepted,sizeof(accepted));
+    std::memcpy(reinterpret_cast<void*>(0x0041ac73u),rejected,sizeof(rejected));
+    for(const auto& span:nativeSpans)
+        assert(std::memcmp(reinterpret_cast<void*>(span.address),span.bytes,span.size)==0);
+    Flush();
+    {
+        Fixture f;FactoryPrequeue::Install();assert(g_installed&&kHookCount==6);
+        unsigned tickIndex=kHookCount;
+        for(unsigned i=0;i<kHookCount;++i)if(kSites[i].address==0x0048ae31u)tickIndex=i;
+        assert(tickIndex<kHookCount&&g_hooks[tickIndex]);
+        // Reproduce v1: the five UI hooks exist, but the tick hook is absent.
+        g_hooks[tickIndex].reset();Flush();
+        assert(FactoryPrequeue::CanSelect(f.Lab()));
+        assert(RunCard(f.Lab())==1);CheckTick(f,false,100);
+        std::puts("Native v1 regression reproduced: tick clears selection; card rejects");
+        FactoryPrequeue::Shutdown();
+        for(const auto& span:nativeSpans)
+            assert(std::memcmp(reinterpret_cast<void*>(span.address),span.bytes,span.size)==0);
+        FactoryPrequeue::Install();assert(g_installed);Flush();
+        f.Lab()->UnitSelected|=0x10u;CheckTick(f,true,100);
+        NativeGuards();
+        FactoryPrequeue::Shutdown();Flush();
+        for(const auto& span:nativeSpans)
+            assert(std::memcmp(reinterpret_cast<void*>(span.address),span.bytes,span.size)==0);
+    }
+    assert(VirtualFree(memory,0,MEM_RELEASE));
+    std::puts("Native Win32 factory prequeue: real hooks, tick/card acceptance, fallback guards, stack/registers, x87 balance and unchanged Nano passed");
+}
+'''
+
+
+def byte_array(data):
+    return ','.join(f'0x{value:02x}' for value in data)
+
+
+def emit(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    arrays, table = [], []
+    for index, (address, encoded) in enumerate(SPANS):
+        data = bytes.fromhex(encoded)
+        arrays.append(f'static const BYTE span{index}[]={{' + byte_array(data) + '};')
+        table.append(f'    {{0x{address:08x}u,span{index},sizeof(span{index})}},')
+    assert len(TICK) == 0x48AE60 - TICK_ADDRESS
+    assert len(CARD) == 0x41ABEB - CARD_ADDRESS
+    tick_guard = next(bytes.fromhex(encoded) for address, encoded in SPANS
+                      if address == 0x0048AE31)
+    assert TICK[0x48AE31 - TICK_ADDRESS:0x48AE36 - TICK_ADDRESS] == tick_guard
+    source = HARNESS.replace('// PRODUCTION', adapted_production())
+    source = source.replace('// SPAN_ARRAYS', '\n'.join(arrays))
+    source = source.replace('// SPAN_TABLE', '\n'.join(table))
+    source = source.replace('// TICK_BYTES', byte_array(TICK))
+    source = source.replace('// CARD_BYTES', byte_array(CARD))
+    cpp = folder / 'factory-prequeue-native.cpp'
+    cpp.write_text(source, encoding='utf-8')
+    hooks = []
+    preamble = '#include <windows.h>\n#include <cstdio>\n#include <cstring>\ntypedef unsigned char byte;\n'
+    for name in ('Hook.cpp', 'InlineHook.cpp', 'etc.cpp'):
+        original = (ROOT / 'hook' / name).read_text(encoding='utf-8')
+        include = '#include "..\\oddraw.h"'
+        assert original.count(include) == 1
+        copied = folder / name
+        copied.write_text(original.replace(include, preamble), encoding='utf-8')
+        hooks.append(copied)
+    return cpp, hooks
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--emit', type=Path)
+    args = parser.parse_args()
+    if args.emit:
+        cpp, _ = emit(args.emit.resolve())
+        print(f'Generated native fixture: {cpp}')
+        return
+    if os.name != 'nt':
+        raise SystemExit('This check requires the existing Windows Win32 MSVC toolchain')
+    with tempfile.TemporaryDirectory(prefix='factory-prequeue-native-') as directory:
+        folder = Path(directory)
+        cpp, hooks = emit(folder)
+        binary = folder / 'factory-prequeue-native.exe'
+        subprocess.run(['cl', '/nologo', '/std:c++17', '/EHsc', '/W3', '/O2',
+            '/Oy-', '/MT', '/DFACTORY_PREQUEUE_ENABLE=1', '/D_CRT_SECURE_NO_WARNINGS',
+            '/I' + str(ROOT), '/I' + str(ROOT / 'hook'), str(cpp),
+            *(str(hook) for hook in hooks), '/Fe:' + str(binary),
+            '/link', '/BASE:0x10000000', '/DYNAMICBASE:NO', '/FIXED',
+            'kernel32.lib', 'user32.lib', 'advapi32.lib'], cwd=folder, check=True)
+        subprocess.run([str(binary)], cwd=folder, check=True)
+
+
+if __name__ == '__main__':
+    main()

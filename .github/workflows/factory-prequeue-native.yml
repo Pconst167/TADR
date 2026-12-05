@@ -1,0 +1,18 @@
+name: Run native factory selection regression
+on:
+  push:
+    branches: ['build/factory-prequeue-native-20261205']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Execute native tick and card instructions through real hooks
+        run: python src/DDraw/test/factory_prequeue_native_test.py
