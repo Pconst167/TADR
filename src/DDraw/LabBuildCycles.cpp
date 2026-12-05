@@ -14,6 +14,8 @@
 #include "hook/hook.h"
 
 #include <cstddef>
+#include <cstdarg>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -51,6 +53,7 @@ namespace
     constexpr unsigned char kInitBytes[] = {0x53,0x56,0x8B,0x74,0x24,0x0C};
     constexpr unsigned kMaximumSlots = 65535u;
     constexpr unsigned kMaximumQueue = 4096u;
+    constexpr int kDiagnosticInterval = 30 * 30; // TA simulation ticks, not wall time.
     using NativeAdjust = void (__stdcall*)(unsigned, UnitStruct*, int, int);
     NativeAdjust const AdjustBuildCount = reinterpret_cast<NativeAdjust>(0x0043B0B0u);
 
@@ -61,6 +64,20 @@ namespace
         PlayerStruct* owner;
         void* script;
         Object3doStruct* object;
+        unsigned completions;
+        unsigned refillAccepted;
+        unsigned refillMissing;
+        unsigned refillUnknown;
+        unsigned rejected;
+        int lastCompletionTick;
+        int lastWaitingTick;
+        int lastIssueTick;
+
+        Entry(UnitStruct* u, UnitDefStruct* t, PlayerStruct* p, void* s,
+            Object3doStruct* o, int tick)
+            : unit(u), type(t), owner(p), script(s), object(o), completions(0),
+            refillAccepted(0), refillMissing(0), refillUnknown(0), rejected(0),
+            lastCompletionTick(tick), lastWaitingTick(tick), lastIssueTick(-1) {}
     };
 
     std::unordered_map<unsigned,Entry> g_enabled;
@@ -72,6 +89,70 @@ namespace
     int g_lastTick = -1;
     bool g_installed = false;
     bool g_callbackRegistered = false;
+
+    // Diagnostic writes are optional. Neither allocation failures in the log
+    // sink nor native read faults may change the controller's decisions.
+    void DiagnosticWriteCaught(const char* line)
+    {
+        try { IDDrawSurface::OutptTxt(line); }
+        catch (...) {}
+    }
+
+    void DiagnosticWriteSafe(const char* line)
+    {
+        __try { DiagnosticWriteCaught(line); }
+        __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+
+    void DiagnosticLog(const char* format, ...)
+    {
+        char line[768]={};
+        va_list args;
+        va_start(args,format);
+        std::vsnprintf(line,sizeof(line),format,args);
+        va_end(args);
+        line[sizeof(line)-1]=0;
+        DiagnosticWriteSafe(line);
+    }
+
+    bool DiagnosticDue(int now, int last)
+    {
+        return last < 0 || now < last || now-last >= kDiagnosticInterval;
+    }
+
+    void DiagnosticDrop(unsigned slot, const Entry& entry, const char* reason)
+    {
+        DiagnosticLog("[LabBuildCycles] event=drop tick=%d lab=%u reason=%s completed=%u accepted=%u missing=%u unknown=%u rejected=%u",
+            g_lastTick,slot,reason,entry.completions,entry.refillAccepted,
+            entry.refillMissing,entry.refillUnknown,entry.rejected);
+    }
+
+    void DiagnosticDropAll(const char* reason)
+    {
+        unsigned logged=0;
+        for (const auto& item : g_enabled)
+        {
+            if (logged++ == 8)
+            {
+                DiagnosticLog("[LabBuildCycles] event=drop-summary tick=%d reason=%s enabled=%u detail-limit=8",
+                    g_lastTick,reason,static_cast<unsigned>(g_enabled.size()));
+                break;
+            }
+            DiagnosticDrop(item.first,item.second,reason);
+        }
+    }
+
+    void DiagnosticFault(const char* reason)
+    {
+        static bool reported=false;
+        static int last=-1;
+        if (!reported || (g_lastTick >= 0 && DiagnosticDue(g_lastTick,last)))
+        {
+            reported=true;
+            last=g_lastTick;
+            DiagnosticLog("[LabBuildCycles] event=diagnostic-fault tick=%d reason=%s",g_lastTick,reason);
+        }
+    }
 
     bool Slot(TAdynmemStruct* ta, const UnitStruct* unit, unsigned& index)
     {
@@ -127,8 +208,158 @@ namespace
             && entry.unit->UnkPTR2 == entry.script && entry.unit->Object3do == entry.object;
     }
 
-    void ResetState()
+    const char* DiagnosticIdentityReason(TAdynmemStruct* ta, unsigned slot, const Entry& entry)
     {
+        unsigned current=0;
+        if (!Lab(ta,entry.unit,current) || current != slot) return "lab-invalid";
+        if (entry.unit->UnitType != entry.type) return "type-changed";
+        if (entry.unit->Owner_PlayerPtr0 != entry.owner) return "owner-changed";
+        if (entry.unit->UnkPTR2 != entry.script) return "script-changed";
+        if (entry.unit->Object3do != entry.object) return "object-changed";
+        return "identity-changed";
+    }
+
+    const char* DiagnosticIdentityReasonSafe(TAdynmemStruct* ta, unsigned slot, const Entry& entry)
+    {
+        __try { return DiagnosticIdentityReason(ta,slot,entry); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return "identity-read-fault"; }
+    }
+
+    struct QueueObservation
+    {
+        unsigned nodes;
+        unsigned long long queued;
+        unsigned long long matching;
+    };
+
+    bool DiagnosticQueue(UnitStruct* unit, unsigned kind, unsigned type, QueueObservation& result)
+    {
+        result={};
+        // Always start from the factory's current list. In particular, no
+        // pointer to the completed order survives a native append call.
+        for (UnitOrdersStruct* node=unit->UnitOrders; node; node=node->NextOrder)
+        {
+            if (++result.nodes > kMaximumQueue || node->Unit_ptr != unit || node->BuildCount < 0)
+                return false;
+            result.queued+=static_cast<unsigned>(node->BuildCount);
+            if (node->COBHandler_index == kind && node->BuildUnitID == type)
+                result.matching+=static_cast<unsigned>(node->BuildCount);
+        }
+        return true;
+    }
+
+    bool DiagnosticQueueSafe(UnitStruct* unit, unsigned kind, unsigned type, QueueObservation& result)
+    {
+        __try { return DiagnosticQueue(unit,kind,type,result); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { DiagnosticFault("queue-read"); return false; }
+    }
+
+    void DiagnosticSnapshot(TAdynmemStruct* ta, unsigned slot, const Entry& entry)
+    {
+        UnitStruct* unit=entry.unit;
+        UnitOrdersStruct* head=unit->UnitOrders;
+        unsigned type=0,phase=0,wait=0,timer=0,state=0,wake=0;
+        int count=0,progress=0,buildLimit=-1;
+        unsigned targetSlot=0,targetType=0;
+        float targetFrame=0.0f;
+        const char* targetState="none";
+        if (head)
+        {
+            type=head->BuildUnitID;
+            phase=head->State;
+            count=head->BuildCount;
+            wait=static_cast<unsigned>(head->unknow_1) | (static_cast<unsigned>(head->field_8)<<16);
+            timer=head->unknow_0;
+            progress=head->OrderParameter3;
+            state=head->Order_State;
+            wake=head->mask;
+            if (type && type < ta->UNITINFOCount) buildLimit=ta->UnitDef[type].buildLimit;
+            UnitStruct* target=head->AttackTargat;
+            if (target)
+            {
+                targetState="invalid";
+                unsigned index=0;
+                // Validate the slot and live identity before dereferencing
+                // the target's type or construction fraction.
+                if (Slot(ta,target,index) && static_cast<unsigned short>(target->UnitInGameIndex) == index
+                    && (target->UnitSelected & 0x10000000u) && !(target->UnitSelected & 0x4000u)
+                    && static_cast<unsigned short>(target->Health) != 0)
+                {
+                    const unsigned id=static_cast<unsigned short>(target->UnitID);
+                    if (id && id < ta->UNITINFOCount && target->UnitType == &ta->UnitDef[id])
+                    {
+                        targetState="live";
+                        targetSlot=index;
+                        targetType=id;
+                        targetFrame=target->Nanoframe;
+                    }
+                }
+            }
+        }
+        QueueObservation queue={};
+        const bool queueValid=DiagnosticQueueSafe(unit,head ? head->COBHandler_index : 0,type,queue);
+        unsigned allocated=0,typeAllocated=0;
+        unsigned first=0,last=0;
+        const PlayerStruct& owner=ta->Players[static_cast<unsigned char>(ta->LocalHumanPlayer_PlayerID)];
+        const bool allocationValid=Slot(ta,owner.Units,first) && Slot(ta,owner.UnitsAry_End,last) && first <= last;
+        if (allocationValid)
+            for (unsigned index=first; index<=last; ++index)
+            {
+                const UnitStruct& candidate=ta->BeginUnitsArray_p[index];
+                if (candidate.Owner_PlayerPtr0 != &owner || candidate.cOwnerID != ta->LocalHumanPlayer_PlayerID
+                    || static_cast<unsigned short>(candidate.UnitInGameIndex) != index
+                    || !(candidate.UnitSelected & 0x10000000u) || (candidate.UnitSelected & 0x4000u)
+                    || static_cast<unsigned short>(candidate.Health) == 0) continue;
+                ++allocated;
+                if (static_cast<unsigned short>(candidate.UnitID) == type) ++typeAllocated;
+            }
+        DiagnosticLog("[LabBuildCycles] event=waiting tick=%d lab=%u since-completion=%d completed=%u accepted=%u missing=%u unknown=%u rejected=%u head=%u type=%u phase=%u count=%d wait=0x%08x timer=%u progress=%d state=0x%08x wake=0x%08x stance=%u dirty=0x%04x nodes=%u queued=%llu queue-valid=%u target=%s target-slot=%u target-type=%u target-frame=%.6f buildlimit=%d local-allocated=%u type-allocated=%u allocation-valid=%u local-capacity=%u actual-limit=%u per-player-limit=%u",
+            ta->GameTime,slot,ta->GameTime-entry.lastCompletionTick,entry.completions,
+            entry.refillAccepted,entry.refillMissing,entry.refillUnknown,entry.rejected,
+            head ? 1u : 0u,type,phase,count,wait,timer,progress,state,wake,
+            (static_cast<unsigned>(unit->cIsCloaked)>>8)&1u,static_cast<unsigned>(unit->NetDirtyFlags),
+            queue.nodes,queue.queued,queueValid ? 1u : 0u,targetState,targetSlot,targetType,
+            static_cast<double>(targetFrame),buildLimit,allocated,typeAllocated,allocationValid ? 1u : 0u,
+            allocationValid ? last-first+1u : 0u,static_cast<unsigned>(ta->ActualUnitLimit),
+            static_cast<unsigned>(ta->MaxUnitNumberPerPlayer));
+    }
+
+    void DiagnosticSnapshotSafe(TAdynmemStruct* ta, unsigned slot, const Entry& entry)
+    {
+        __try { DiagnosticSnapshot(ta,slot,entry); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { DiagnosticFault("snapshot-read"); }
+    }
+
+    void DiagnosticTick()
+    {
+        if (!g_world) return;
+        const int now=g_lastTick;
+        for (auto& item : g_enabled)
+        {
+            Entry& entry=item.second;
+            if (now-entry.lastCompletionTick >= kDiagnosticInterval && DiagnosticDue(now,entry.lastWaitingTick))
+            {
+                entry.lastWaitingTick=now;
+                DiagnosticSnapshotSafe(g_world,item.first,entry);
+            }
+        }
+    }
+
+    void DiagnosticTickCaught()
+    {
+        try { DiagnosticTick(); }
+        catch (...) { DiagnosticFault("tick-cxx"); }
+    }
+
+    void DiagnosticTickSafe()
+    {
+        __try { DiagnosticTickCaught(); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { DiagnosticFault("tick-read"); }
+    }
+
+    void ResetState(const char* reason="reset")
+    {
+        DiagnosticDropAll(reason);
         g_enabled.clear();
         g_world=nullptr;
         g_bank=nullptr;
@@ -139,15 +370,25 @@ namespace
     TAdynmemStruct* RefreshState()
     {
         TAdynmemStruct* ta=g_installed ? LocalWorld() : nullptr;
-        if (!ta) { ResetState(); return nullptr; }
+        if (!ta) { ResetState("world-unavailable"); return nullptr; }
         if (ta != g_world || ta->BeginUnitsArray_p != g_bank || ta->UnitDef != g_definitions
-            || ta->GameTime < g_lastTick) ResetState();
+            || ta->GameTime < g_lastTick)
+        {
+            const char* reason=ta != g_world ? "world-changed" :
+                ta->BeginUnitsArray_p != g_bank ? "unit-bank-changed" :
+                ta->UnitDef != g_definitions ? "definitions-changed" : "time-rewound";
+            ResetState(reason);
+        }
         g_world=ta;
         g_bank=ta->BeginUnitsArray_p;
         g_definitions=ta->UnitDef;
         g_lastTick=ta->GameTime;
         for (auto it=g_enabled.begin(); it!=g_enabled.end();)
-            if (!SameEntry(ta,it->first,it->second)) it=g_enabled.erase(it);
+            if (!SameEntry(ta,it->first,it->second))
+            {
+                DiagnosticDrop(it->first,it->second,DiagnosticIdentityReasonSafe(ta,it->first,it->second));
+                it=g_enabled.erase(it);
+            }
             else ++it;
         return ta;
     }
@@ -175,38 +416,107 @@ namespace
     // Only inspect the native primary list; rally orders and stockpiles have
     // their own lists/types. Bounded walking also rejects cycles/corruption
     // before handing the list to the engine's unbounded tail search.
-    bool CanAppend(UnitStruct* unit, UnitOrdersStruct* completed)
+    bool AppendRejected(const char** reason, const char* value)
     {
-        if (!completed || unit->UnitOrders != completed || completed->Unit_ptr != unit
-            || completed->State != 4 || completed->AttackTargat || completed->BuildCount < 0)
-            return false;
+        if (reason) *reason=value;
+        return false;
+    }
+
+    bool CanAppend(UnitStruct* unit, UnitOrdersStruct* completed, const char** reason=nullptr)
+    {
+        if (!completed) return AppendRejected(reason,"null-order");
+        if (unit->UnitOrders != completed) return AppendRejected(reason,"head-changed");
+        if (completed->Unit_ptr != unit) return AppendRejected(reason,"order-owner");
+        if (completed->State != 4) return AppendRejected(reason,"completion-phase");
+        if (completed->AttackTargat) return AppendRejected(reason,"completion-target");
+        if (completed->BuildCount < 0) return AppendRejected(reason,"negative-count");
         UnitOrdersStruct* tail=nullptr;
         unsigned walked=0;
         for (UnitOrdersStruct* node=completed; node; node=node->NextOrder)
         {
-            if (++walked > kMaximumQueue || node->Unit_ptr != unit) return false;
+            if (++walked > kMaximumQueue) return AppendRejected(reason,"queue-bound-or-cycle");
+            if (node->Unit_ptr != unit) return AppendRejected(reason,"queue-owner");
             tail=node;
         }
         if (tail->COBHandler_index == completed->COBHandler_index
             && tail->BuildUnitID == completed->BuildUnitID)
         {
             const int count=tail->BuildCount;
-            if (count < 0 || count == (std::numeric_limits<int>::max)()) return false;
+            if (count < 0) return AppendRejected(reason,"tail-negative-count");
+            if (count == (std::numeric_limits<int>::max)()) return AppendRejected(reason,"tail-count-max");
         }
         return true;
+    }
+
+    void DiagnosticRejected(unsigned slot, Entry& entry, const char* reason)
+    {
+        ++entry.rejected;
+        if (DiagnosticDue(g_lastTick,entry.lastIssueTick))
+        {
+            entry.lastIssueTick=g_lastTick;
+            DiagnosticLog("[LabBuildCycles] event=completion-rejected tick=%d lab=%u reason=%s completed=%u rejected=%u",
+                g_lastTick,slot,reason,entry.completions,entry.rejected);
+        }
+    }
+
+    void DiagnosticRefill(unsigned slot, Entry& entry, unsigned type,
+        bool beforeValid, const QueueObservation& before, bool afterValid, const QueueObservation& after)
+    {
+        const char* result="unknown";
+        if (beforeValid && afterValid && after.matching == before.matching+1)
+        {
+            ++entry.refillAccepted;
+            result="accepted";
+        }
+        else if (beforeValid && afterValid && after.matching == before.matching)
+        {
+            ++entry.refillMissing;
+            result="missing";
+        }
+        else ++entry.refillUnknown;
+        if (result[0] == 'm' && DiagnosticDue(g_lastTick,entry.lastIssueTick))
+        {
+            entry.lastIssueTick=g_lastTick;
+            DiagnosticLog("[LabBuildCycles] event=refill-missing tick=%d lab=%u type=%u completed=%u missing=%u before=%llu after=%llu",
+                g_lastTick,slot,type,entry.completions,entry.refillMissing,before.matching,after.matching);
+        }
+        if (entry.completions <= 3 || entry.completions%100 == 0)
+            DiagnosticLog("[LabBuildCycles] event=completion tick=%d lab=%u type=%u completed=%u refill=%s accepted=%u missing=%u unknown=%u rejected=%u before=%llu after=%llu queue-valid=%u nodes=%u queued=%llu",
+                g_lastTick,slot,type,entry.completions,result,entry.refillAccepted,entry.refillMissing,
+                entry.refillUnknown,entry.rejected,before.matching,after.matching,
+                beforeValid && afterValid ? 1u : 0u,after.nodes,after.queued);
     }
 
     void Completed(UnitStruct* unit, UnitOrdersStruct* order)
     {
         TAdynmemStruct* ta=RefreshState();
         unsigned slot=0;
-        if (!ta || !Lab(ta,unit,slot) || g_enabled.find(slot) == g_enabled.end()
-            || !order || !order->COBHandler_index || !order->BuildUnitID
-            || order->BuildUnitID >= ta->UNITINFOCount || !CanAppend(unit,order)) return;
+        if (!ta || !Lab(ta,unit,slot)) return;
+        const auto enabled=g_enabled.find(slot);
+        if (enabled == g_enabled.end()) return;
+        Entry& entry=enabled->second;
+        ++entry.completions;
+        entry.lastCompletionTick=ta->GameTime;
+        const char* reason=nullptr;
+        if (!order) reason="null-order";
+        else if (!order->COBHandler_index) reason="zero-handler";
+        else if (!order->BuildUnitID || order->BuildUnitID >= ta->UNITINFOCount) reason="build-type";
+        else CanAppend(unit,order,&reason);
+        if (reason) { DiagnosticRejected(slot,entry,reason); return; }
+        const unsigned kind=order->COBHandler_index;
+        const unsigned type=order->BuildUnitID;
+        QueueObservation before={},after={};
+        const bool beforeValid=DiagnosticQueueSafe(unit,kind,type,before);
         // Native menu queue append, without click sounds. Tail merging keeps
         // the original production order: F5,C1 -> F4,C1,F1 -> ... -> C1,F5.
         // Off simply stops appending; the remaining native queue drains.
-        AdjustBuildCount(order->COBHandler_index,unit,static_cast<int>(order->BuildUnitID),1);
+        AdjustBuildCount(kind,unit,static_cast<int>(type),1);
+        const bool afterValid=DiagnosticQueueSafe(unit,kind,type,after);
+        // A native call could invalidate controller identity in the future.
+        // Resolve the entry again and never reuse an order pointer here.
+        const auto current=g_enabled.find(slot);
+        if (current != g_enabled.end())
+            DiagnosticRefill(slot,current->second,type,beforeValid,before,afterValid,after);
     }
 
     void CompletedCaught(UnitStruct* unit, UnitOrdersStruct* order)
@@ -216,6 +526,7 @@ namespace
         {
             // An optional refill must not unwind through the engine's tick
             // dispatcher (for example, if its order allocation fails).
+            DiagnosticDropAll("completion-cxx-fault");
             g_enabled.clear();
         }
     }
@@ -223,7 +534,11 @@ namespace
     void CompletedSafe(UnitStruct* unit, UnitOrdersStruct* order)
     {
         __try { CompletedCaught(unit,order); }
-        __except (EXCEPTION_EXECUTE_HANDLER) { g_enabled.clear(); }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            DiagnosticFault("completion-native-fault");
+            g_enabled.clear();
+        }
     }
 
     int __stdcall CompletionProc(PInlineX86StackBuffer buffer)
@@ -236,7 +551,12 @@ namespace
     void ForgetUnit(UnitStruct* unit)
     {
         unsigned slot=0;
-        if (Slot(g_world,unit,slot)) g_enabled.erase(slot);
+        if (Slot(g_world,unit,slot))
+        {
+            const auto entry=g_enabled.find(slot);
+            if (entry != g_enabled.end()) DiagnosticDrop(slot,entry->second,"unit-initialized");
+            g_enabled.erase(slot);
+        }
     }
 
     int __stdcall InitUnitProc(PInlineX86StackBuffer buffer)
@@ -246,20 +566,21 @@ namespace
             UnitStruct* unit=*reinterpret_cast<UnitStruct**>(buffer->Esp+4u);
             ForgetUnit(unit);
         }
-        __except (EXCEPTION_EXECUTE_HANDLER) {}
+        __except (EXCEPTION_EXECUTE_HANDLER) { DiagnosticFault("initializer-native-fault"); }
         return 0;
     }
 
     void RefreshSafe()
     {
         __try { RefreshState(); }
-        __except (EXCEPTION_EXECUTE_HANDLER) { ResetState(); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { DiagnosticFault("refresh-native-fault"); ResetState("refresh-fault"); }
     }
 
     void OnGameTick(int)
     {
         if (!g_installed) return;
         RefreshSafe();
+        DiagnosticTickSafe();
         LabBuildCycleMenu::Update();
     }
 
@@ -302,9 +623,17 @@ namespace
         unsigned slot=0;
         if (!unit || !Slot(g_world,unit,slot)) return false;
         const auto it=g_enabled.find(slot);
-        if (it != g_enabled.end()) g_enabled.erase(it);
-        else g_enabled.emplace(slot,Entry{unit,unit->UnitType,unit->Owner_PlayerPtr0,
-            unit->UnkPTR2,unit->Object3do});
+        if (it != g_enabled.end())
+        {
+            DiagnosticDrop(slot,it->second,"toggle-off");
+            g_enabled.erase(it);
+        }
+        else
+        {
+            g_enabled.emplace(slot,Entry{unit,unit->UnitType,unit->Owner_PlayerPtr0,
+                unit->UnkPTR2,unit->Object3do,g_lastTick});
+            DiagnosticLog("[LabBuildCycles] event=enabled tick=%d lab=%u",g_lastTick,slot);
+        }
         return true;
     }
 
@@ -345,6 +674,7 @@ namespace LabBuildCycles
         }
         catch (...) { Shutdown(); return; }
         IDDrawSurface::OutptTxt("[LabBuildCycles] build=native-cycle-v3");
+        DiagnosticWriteSafe("[LabBuildCycles] diagnostic=stall-v1");
     }
 
     void Shutdown()
@@ -353,7 +683,7 @@ namespace LabBuildCycles
         LabBuildCycleMenu::Shutdown();
         g_completedHook.reset();
         g_initHook.reset();
-        ResetState();
+        ResetState("shutdown");
     }
 
     bool SelectionState(bool& enabled) { return SelectionStateSafe(enabled); }

@@ -1,0 +1,59 @@
+name: Diagnose lab repeat-cycle stalls
+on:
+  push:
+    branches: ['test/lab-cycle-stall-diagnostics-20261205']
+permissions:
+  contents: read
+jobs:
+  behavior:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check cycling and native menu behavior
+        run: |
+          python3 src/DDraw/test/lab_build_cycles_test.py
+          python3 src/DDraw/test/lab_build_cycles_menu_test.py
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: cycle-diagnostics, enabled: 1, mask: 127}
+          - {name: cycles-disabled, enabled: 0, mask: 63}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Select the existing compile-time cycle gate
+        shell: python
+        run: |
+          from pathlib import Path
+          path = Path('src/DDraw/config_escalation.h')
+          text = path.read_bytes()
+          before = b'#define LAB_BUILD_CYCLES_ENABLE 1'
+          assert text.count(before) == 1
+          path.write_bytes(text.replace(before, b'#define LAB_BUILD_CYCLES_ENABLE ${{ matrix.enabled }}'))
+      - name: Build the combined Escalation DLL
+        shell: pwsh
+        run: |
+          msbuild src/DDraw/ddraw.vcxproj /p:Configuration=ReleasePublic /p:Platform=Win32 /p:TDRAW_CONFIG=TDRAW_CONFIG_ESCALATION
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          python src/DDraw/test/verify_player_upgrades.py src/DDraw/Public/tdraw.dll --mask ${{ matrix.mask }}
+          if ($LASTEXITCODE -ne 0) { throw 'Combined feature selection failed' }
+          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert (b'[LabBuildCycles] diagnostic=stall-v1' in b) == bool(${{ matrix.enabled }}); assert b'[ShootAllHotkey] build=alt-p-v2' in b; assert b'[MexUpgrade] build=menu-placement-v2' in b"
+          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic scope or retained features failed' }
+          python src/DDraw/tools/check_win7_imports.py src/DDraw/Public/tdraw.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 7 compatibility failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esc-${{ matrix.name }}
+          path: |
+            src/DDraw/Public/tdraw.dll
+            src/DDraw/Public/tdraw.map
+          if-no-files-found: error

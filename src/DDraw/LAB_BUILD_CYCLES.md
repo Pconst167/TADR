@@ -79,3 +79,26 @@ feature independently, checks feature markers and Windows 7 imports. In-game tes
 should cover both factions, different factories and build-menu pages, normal
 map and megamap input, pause, queue editing, restarting a match, multiplayer
 and replay playback.
+
+## Factory-stall diagnostic build
+
+The `diagnostic=stall-v1` test build records cycling and native factory state in
+`tdrawlog.txt`. It does not reset or restart a factory, change queue/wake/stance
+fields, or retry failed order insertion. It retains the combined ESC features.
+
+Completion counters and refill observations are logged for the first few units
+and every hundredth completion. A factory with no completion for 900 simulation
+ticks (30 seconds at normal simulation speed) receives a waiting snapshot, at
+most once per such interval. Slow construction or resource starvation can also
+produce these snapshots; they are evidence of waiting, not proof of a bug.
+
+Snapshots include queue phase/counts, retry tick, progress, wait and wake masks,
+factory stance, validated construction target and player/type unit limits.
+Diagnostic reads and log failures cannot change native queue contents. Lifecycle
+logs identify disabled or invalidated cycle settings; no game-chat messages or
+new network traffic are added.
+
+If production stalls, leave the match running and keep the affected queue intact
+before cancelling or re-clicking. The log can be read while TA is running.
+Preserve `tdrawlog.txt` before launching TA again, since a new process replaces it.
+This is an investigation build: no root cause or recovery fix is claimed yet.

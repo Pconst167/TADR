@@ -29,9 +29,12 @@ def adapted_source():
 
 HARNESS = r'''
 #include <algorithm>
+#include <array>
 #include <cassert>
+#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -64,16 +67,20 @@ template<class T> struct NativePtr {
 struct PlayerStruct;
 struct Object3doStruct {unsigned cookie=0;};
 struct UnitDefStruct {
-    int bmcode=0;unsigned UnitTypeMask_0=builder;unsigned char GUINum=1;
-    int canbuildCount=1;short* CANBUILD_ptr=nullptr;
+    unsigned char toCanBuild[0x152]={};int canbuildCount=1;
+    NativePtr<short> CANBUILD_ptr;int buildLimit=-1;
+    unsigned char toGUI[0x22e - 0x15e]={};unsigned char GUINum=1,bmcode=0;
+    unsigned char toFlags[0x241-0x230]={};unsigned UnitTypeMask_0=builder;
+    unsigned UnitTypeMask_1=0;
 };
 struct UnitOrdersStruct {
     unsigned vtable=0;unsigned char COBHandler_index=7,State=0;
-    unsigned char toUnit[8]={};NativePtr<UnitStruct> Unit_ptr;
+    unsigned short unknow_1=0,field_8=0;unsigned unknow_0=0xffffffffu;
+    NativePtr<UnitStruct> Unit_ptr;
     unsigned field_12=0;NativePtr<UnitStruct> AttackTargat;
     unsigned char toBuild[0x36-0x1a]={};unsigned BuildUnitID=0;
-    int BuildCount=0;unsigned char toNext[0x4a-0x3e]={};
-    NativePtr<UnitOrdersStruct> NextOrder;unsigned char tail[8]={};
+    int BuildCount=0,OrderParameter3=0;unsigned Order_State=0,StartTime=0;
+    NativePtr<UnitOrdersStruct> NextOrder;unsigned mask=0,Order_CallBack=0;
 };
 struct UnitStruct {
     int IsUnit=0;unsigned char toOrders[0x5c-4]={};
@@ -81,21 +88,36 @@ struct UnitStruct {
     NativePtr<UnitDefStruct> UnitType;NativePtr<PlayerStruct> Owner_PlayerPtr0;
     NativePtr<void> UnkPTR2;NativePtr<Object3doStruct> Object3do;
     unsigned Order_Unknow=0;short UnitID=0,UnitInGameIndex=0;
-    unsigned char toOwner[0xff-0xaa]={};unsigned char cOwnerID=0;
+    unsigned char toWake[0xba-0xaa]={};unsigned short NetDirtyFlags=0;
+    unsigned char toOwner[0xff-0xbc]={};unsigned char cOwnerID=0;
     unsigned char toFrame[4]={};float Nanoframe=0;short Health=100;
-    unsigned char toFlags[6]={};unsigned UnitSelected=0;unsigned char tail[4]={};
+    unsigned char toFlags[4]={};unsigned short cIsCloaked=0;
+    unsigned UnitSelected=0;unsigned char tail[4]={};
 };
 #pragma pack(pop)
+static_assert(sizeof(UnitDefStruct)==0x249,"native definition fixture");
 static_assert(sizeof(UnitOrdersStruct)==0x56,"native order fixture");
+static_assert(sizeof(UnitStruct)==0x118,"native unit fixture");
+static_assert(offsetof(UnitDefStruct,buildLimit)==0x15a,"native type capacity");
+static_assert(offsetof(UnitOrdersStruct,unknow_1)==0x06,"native order wait mask");
+static_assert(offsetof(UnitOrdersStruct,field_8)==0x08,"native high wait mask");
+static_assert(offsetof(UnitOrdersStruct,unknow_0)==0x0a,"native retry tick");
+static_assert(offsetof(UnitOrdersStruct,OrderParameter3)==0x3e,"native order parameter");
+static_assert(offsetof(UnitOrdersStruct,Order_State)==0x42,"native order flags");
+static_assert(offsetof(UnitOrdersStruct,mask)==0x4e,"native order wake mask");
+static_assert(offsetof(UnitStruct,NetDirtyFlags)==0xba,"native unit wake bits");
+static_assert(offsetof(UnitStruct,cIsCloaked)==0x10e,"native unit stance bits");
 struct PlayerInfo {unsigned PropertyMask=0;};
 struct PlayerStruct {
     int PlayerActive=1,My_PlayerType=Player_LocalHuman;
     ::PlayerInfo* PlayerInfo=nullptr;UnitStruct* Units=nullptr;UnitStruct* UnitsAry_End=nullptr;
+    short UnitsNumber=0;
 };
 struct TAdynmemStruct {
     UnitStruct* BeginUnitsArray_p=nullptr;UnitStruct* EndOfUnitsArray_p=nullptr;
     UnitDefStruct* UnitDef=nullptr;unsigned UNITINFOCount=0;
     int GameTime=0;char LocalHumanPlayer_PlayerID=1;unsigned GameStateMask=0;
+    unsigned short ActualUnitLimit=500,MaxUnitNumberPerPlayer=500;
     PlayerStruct Players[10];
 };
 struct Shared {int TAProgress=TAInGame;bool PlayingDemo=false;int ehaOff=0;} shared;
@@ -118,7 +140,15 @@ struct GameTickHook {
     void addCallback(void(*callback)(int)){callbacks.push_back(callback);}
 };
 std::vector<std::string> logs;
-struct IDDrawSurface {static void OutptTxt(const char* text){logs.emplace_back(text);}};
+bool throwLog=false;
+struct IDDrawSurface {
+    static void OutptTxt(const char* text){if(throwLog)throw std::bad_alloc();logs.emplace_back(text);}
+    static void OutptFmtTxt(const char* format,...) {
+        char text[4096];va_list args;va_start(args,format);
+        const int length=std::vsnprintf(text,sizeof(text),format,args);va_end(args);
+        assert(length>=0&&static_cast<std::size_t>(length)<sizeof(text));OutptTxt(text);
+    }
+};
 bool menuCompatible=true;unsigned menuInstalls=0,menuShutdowns=0,menuUpdates=0;
 namespace LabBuildCycleMenu {
 bool Install(){++menuInstalls;return menuCompatible;}
@@ -132,7 +162,7 @@ void FakeAdjustBuildCount(unsigned,UnitStruct*,int,int);
 // PRODUCTION
 
 unsigned badAddress=0,shortReadAddress=0,readCalls=0,adjustCalls=0;
-bool throwAdjust=false;
+bool throwAdjust=false,silentAdjustFailure=false;
 bool ReadProcessMemory(void*,const void* pointer,void* output,SIZE_T length,SIZE_T* read) {
     ++readCalls;
     const auto address=reinterpret_cast<std::uintptr_t>(pointer);
@@ -160,6 +190,7 @@ UnitOrdersStruct* MakeOrder(UnitStruct* lab,unsigned type,int amount) {
 void FakeAdjustBuildCount(unsigned kind,UnitStruct* lab,int type,int amount) {
     if(throwAdjust)throw std::bad_alloc();
     ++adjustCalls;assert(kind==7&&type>0);
+    if(silentAdjustFailure)return;
     UnitOrdersStruct* tail=lab->UnitOrders;
     if(amount>0){
         if(tail)while(tail->NextOrder)tail=tail->NextOrder;
@@ -194,6 +225,7 @@ struct Fixture {
             unit.UnitSelected=0x30000000u;unit.UnkPTR2=&script;unit.Object3do=&object;}
         units[1].UnitSelected|=UnitSelected_State;definitions[1].CANBUILD_ptr=canBuild;
         badAddress=shortReadAddress=0;throwHookNumber=0;menuCompatible=true;throwAdjust=false;
+        silentAdjustFailure=false;throwLog=false;logs.clear();
         LabBuildCycles::Install();
     }
     ~Fixture(){LabBuildCycles::Shutdown();currentWorld=nullptr;nodes.clear();}
@@ -216,6 +248,185 @@ struct Fixture {
 };
 
 #if LAB_BUILD_CYCLES_ENABLE
+struct NativeSnapshot {
+    std::array<unsigned char,sizeof(UnitStruct)> unit;
+    std::vector<std::pair<UnitOrdersStruct*,std::array<unsigned char,sizeof(UnitOrdersStruct)>>> orders;
+    explicit NativeSnapshot(UnitStruct* lab) {
+        std::memcpy(unit.data(),lab,unit.size());
+        for(UnitOrdersStruct* order=lab->UnitOrders;order;order=order->NextOrder){
+            assert(orders.size()<32);orders.emplace_back();orders.back().first=order;
+            std::memcpy(orders.back().second.data(),order,sizeof(*order));
+        }
+    }
+    void AssertUnchanged(UnitStruct* lab) const {
+        assert(std::memcmp(unit.data(),lab,unit.size())==0);
+        for(const auto& saved:orders)assert(std::memcmp(saved.second.data(),saved.first,sizeof(*saved.first))==0);
+    }
+};
+
+unsigned QueueLength(UnitStruct* lab){
+    unsigned length=0;
+    for(UnitOrdersStruct* order=lab->UnitOrders;order;order=order->NextOrder){
+        assert(++length<=32);assert(order->Unit_ptr==lab);assert(order->BuildCount>=0);
+    }
+    return length;
+}
+
+unsigned LogCount(const std::string& text){
+    return static_cast<unsigned>(std::count_if(logs.begin(),logs.end(),[&](const std::string& line){return line.find(text)!=std::string::npos;}));
+}
+
+const std::string& LastLog(const std::string& text){
+    for(auto it=logs.rbegin();it!=logs.rend();++it)if(it->find(text)!=std::string::npos)return *it;
+    assert(false&&"expected diagnostic event was absent");return logs.front();
+}
+
+void AssertLogFields(const std::string& event,std::initializer_list<const char*> fields){
+    const std::string& line=LastLog(event);
+    for(const char* field:fields)assert(line.find(field)!=std::string::npos);
+}
+
+void WaitingDiagnosticsAreReadOnlyAndThrottled(){
+    Fixture f;f.Add(2,2);f.Add(3,1);f.Enable();logs.clear();
+    auto* order=static_cast<UnitOrdersStruct*>(f.Lab()->UnitOrders);
+    order->State=1;order->unknow_1=6;order->unknow_0=0xffffffffu;
+    order->OrderParameter3=37;order->Order_State=0x200001;order->mask=0x100;
+    f.definitions[2].buildLimit=100;f.Lab()->cIsCloaked=0x22;f.Lab()->NetDirtyFlags=0;
+    const NativeSnapshot waiting(f.Lab());const unsigned before=adjustCalls;
+    f.ta.GameTime+=kDiagnosticInterval-1;OnGameTick(f.ta.GameTime);
+    assert(LogCount("event=waiting ")==0);waiting.AssertUnchanged(f.Lab());
+    ++f.ta.GameTime;OnGameTick(f.ta.GameTime);
+    assert(LogCount("event=waiting ")==1);
+    AssertLogFields("event=waiting ",{"since-completion=900","completed=0","accepted=0",
+        "head=1","type=2","phase=1","count=2","wait=0x00000006","timer=4294967295",
+        "progress=37","state=0x00200001","wake=0x00000100","stance=0","dirty=0x0000",
+        "nodes=2","queued=3","queue-valid=1","target=none","buildlimit=100",
+        "actual-limit=500","per-player-limit=500","local-capacity=4"});
+    for(unsigned i=0;i<20;++i)OnGameTick(f.ta.GameTime);
+    assert(LogCount("event=waiting ")==1);waiting.AssertUnchanged(f.Lab());
+    f.ta.GameTime+=kDiagnosticInterval-1;OnGameTick(f.ta.GameTime);
+    assert(LogCount("event=waiting ")==1);
+    ++f.ta.GameTime;OnGameTick(f.ta.GameTime);
+    assert(LogCount("event=waiting ")==2);waiting.AssertUnchanged(f.Lab());assert(adjustCalls==before);
+    // A real completion starts a new waiting interval. Logging never cancels
+    // or recreates the user's positive queue when production is waiting.
+    assert(f.Complete()==2&&f.Count()==3);assert(LabBuildCycles::IsEnabled(f.Lab()));
+    const NativeSnapshot progressed(f.Lab());
+    f.ta.GameTime+=kDiagnosticInterval-1;OnGameTick(f.ta.GameTime);
+    assert(LogCount("event=waiting ")==2);progressed.AssertUnchanged(f.Lab());
+    ++f.ta.GameTime;OnGameTick(f.ta.GameTime);
+    assert(LogCount("event=waiting ")==3);AssertLogFields("event=waiting ",{"completed=1","accepted=1"});
+    progressed.AssertUnchanged(f.Lab());
+    assert(LabBuildCycles::ToggleSelection());const unsigned after=adjustCalls;
+    f.ta.GameTime+=kDiagnosticInterval;OnGameTick(f.ta.GameTime);
+    assert(LogCount("event=waiting ")==3);progressed.AssertUnchanged(f.Lab());assert(adjustCalls==after);
+}
+
+void RetryDiagnosticsPreserveNativeState(){
+    Fixture f;f.Add(2,3);f.Enable();logs.clear();
+    auto* order=static_cast<UnitOrdersStruct*>(f.Lab()->UnitOrders);
+    order->State=2;order->unknow_1=3;order->field_8=0x1234;
+    order->unknow_0=static_cast<unsigned>(f.ta.GameTime+kDiagnosticInterval+300);
+    order->OrderParameter3=81;order->Order_State=0x81001;order->mask=0x40;
+    f.Lab()->cIsCloaked=0x105;f.Lab()->NetDirtyFlags=0x40;
+    f.definitions[2].buildLimit=7;
+    const NativeSnapshot retrying(f.Lab());const unsigned before=adjustCalls;
+    f.ta.GameTime+=kDiagnosticInterval;OnGameTick(f.ta.GameTime);
+    assert(LogCount("event=waiting ")==1);
+    AssertLogFields("event=waiting ",{"phase=2","count=3","wait=0x12340003","timer=1300",
+        "progress=81","state=0x00081001","wake=0x00000040","stance=1","dirty=0x0040",
+        "buildlimit=7","queue-valid=1"});
+    retrying.AssertUnchanged(f.Lab());assert(adjustCalls==before&&LabBuildCycles::IsEnabled(f.Lab()));
+}
+
+void InvalidTargetsAndCyclicQueuesAreReportedWithoutRepair(){
+    Fixture f;f.Add(2,1);f.Enable();logs.clear();
+    auto* order=static_cast<UnitOrdersStruct*>(f.Lab()->UnitOrders);
+    order->State=3;order->AttackTargat=reinterpret_cast<UnitStruct*>(std::uintptr_t(1));
+    const NativeSnapshot waiting(f.Lab());const unsigned before=adjustCalls;
+    f.ta.GameTime+=kDiagnosticInterval;OnGameTick(f.ta.GameTime);
+    AssertLogFields("event=waiting ",{"phase=3","target=invalid","queue-valid=1"});
+    waiting.AssertUnchanged(f.Lab());assert(adjustCalls==before);
+    // Diagnostic walking is bounded even when the native list is malformed.
+    // Observation must leave that list intact for the eventual game diagnosis.
+    order->NextOrder=order;
+    std::array<unsigned char,sizeof(UnitStruct)> nativeUnit;
+    std::array<unsigned char,sizeof(UnitOrdersStruct)> nativeOrder;
+    std::memcpy(nativeUnit.data(),f.Lab(),nativeUnit.size());
+    std::memcpy(nativeOrder.data(),order,nativeOrder.size());
+    f.ta.GameTime+=kDiagnosticInterval;OnGameTick(f.ta.GameTime);
+    AssertLogFields("event=waiting ",{"target=invalid","queue-valid=0"});
+    assert(std::memcmp(nativeUnit.data(),f.Lab(),nativeUnit.size())==0);
+    assert(std::memcmp(nativeOrder.data(),order,nativeOrder.size())==0);
+    assert(adjustCalls==before&&LabBuildCycles::IsEnabled(f.Lab()));
+}
+
+void SilentNativeRefillFailureIsObservedOnly(){
+    Fixture f;f.Add(2,5);f.Enable();logs.clear();silentAdjustFailure=true;
+    auto* order=static_cast<UnitOrdersStruct*>(f.Lab()->UnitOrders);
+    const unsigned before=adjustCalls;
+    auto failedCompletion=[&](){
+        --order->BuildCount;order->State=4;
+        const NativeSnapshot completed(f.Lab());CompletedSafe(f.Lab(),order);
+        completed.AssertUnchanged(f.Lab());order->State=0;
+    };
+    failedCompletion();assert(LogCount("event=refill-missing ")==1);
+    failedCompletion();assert(LogCount("event=refill-missing ")==1);
+    assert(adjustCalls==before+2&&order->BuildCount==3&&LabBuildCycles::IsEnabled(f.Lab()));
+    const NativeSnapshot waiting(f.Lab());OnGameTick(f.ta.GameTime);
+    waiting.AssertUnchanged(f.Lab());assert(adjustCalls==before+2);
+    f.ta.GameTime+=kDiagnosticInterval;failedCompletion();
+    assert(LogCount("event=refill-missing ")==2);
+    assert(adjustCalls==before+3&&order->BuildCount==2&&LabBuildCycles::IsEnabled(f.Lab()));
+    assert(g_enabled.at(1).completions==3&&g_enabled.at(1).refillMissing==3);
+    assert(g_enabled.at(1).refillAccepted==0&&g_enabled.at(1).refillUnknown==0);
+    silentAdjustFailure=false;
+}
+
+void DiagnosticLogFailuresDoNotInterruptProduction(){
+    Fixture f;f.Add(2,1);f.Enable();throwLog=true;
+    const NativeSnapshot waiting(f.Lab());const unsigned before=adjustCalls;
+    f.ta.GameTime+=kDiagnosticInterval;OnGameTick(f.ta.GameTime);
+    waiting.AssertUnchanged(f.Lab());assert(adjustCalls==before);
+    assert(f.Complete()==2&&f.Count()==1&&LabBuildCycles::IsEnabled(f.Lab()));
+    assert(adjustCalls==before+1&&g_enabled.at(1).completions==1&&g_enabled.at(1).refillAccepted==1);
+    throwLog=false;
+}
+
+void LongRunPreservesNativeQueues(){
+    {
+        Fixture f;f.Add(2,5);f.Add(3,1);f.Enable();const unsigned before=adjustCalls;
+        for(unsigned i=0;i<5000;++i){
+            f.ta.GameTime+=60;
+            assert(f.Complete()==(i%6==5?3u:2u));
+            assert(f.Count()==6&&QueueLength(f.Lab())<=3);
+            const NativeSnapshot native(f.Lab());const unsigned refillCalls=adjustCalls;
+            OnGameTick(f.ta.GameTime);
+            native.AssertUnchanged(f.Lab());assert(adjustCalls==refillCalls);
+        }
+        assert(adjustCalls==before+5000);
+        assert(g_enabled.at(1).completions==5000&&g_enabled.at(1).refillAccepted==5000);
+        assert(g_enabled.at(1).refillMissing==0&&g_enabled.at(1).refillUnknown==0&&g_enabled.at(1).rejected==0);
+        assert(LogCount("event=completion ")==53&&LogCount("event=waiting ")==0);
+        AssertLogFields("event=completion ",{"completed=5000","accepted=5000"});
+    }
+    {
+        Fixture f;f.Add(2,1);f.Enable();auto* original=static_cast<UnitOrdersStruct*>(f.Lab()->UnitOrders);
+        const unsigned before=adjustCalls;
+        for(unsigned i=0;i<1000;++i){
+            f.ta.GameTime+=60;assert(f.Complete()==2);
+            assert(f.Count()==1&&QueueLength(f.Lab())==1&&f.Lab()->UnitOrders==original);
+            const NativeSnapshot native(f.Lab());const unsigned refillCalls=adjustCalls;
+            OnGameTick(f.ta.GameTime);
+            native.AssertUnchanged(f.Lab());assert(adjustCalls==refillCalls);
+        }
+        assert(adjustCalls==before+1000);
+        assert(g_enabled.at(1).completions==1000&&g_enabled.at(1).refillAccepted==1000);
+        assert(LogCount("event=completion ")==13&&LogCount("event=waiting ")==0);
+        AssertLogFields("event=completion ",{"completed=1000","accepted=1000"});
+    }
+}
+
 void RotationAndLiveEditing(){
     Fixture f;f.Add(2,5);f.Add(3,1);f.Enable();
     for(unsigned i=0;i<30;++i){assert(f.Complete()==(i%6==5?3u:2u));assert(f.Count()==6);}
@@ -319,14 +530,27 @@ void RefillAllocationFailure(){
     CompletedSafe(f.Lab(),order);throwAdjust=false;
     assert(adjustCalls==before&&order->BuildCount==0&&!LabBuildCycles::IsEnabled(f.Lab()));
 }
-int main(){RotationAndLiveEditing();MidroundAndPerLabState();InvalidCompletionNeverAppends();OwnershipAndLifecycle();HooksAndCompiledGuards();RefillAllocationFailure();std::cout<<"Native lab-cycle adapter: batches, edits, off/drain, ownership, lifecycle and guarded hooks passed\n";}
+int main(){WaitingDiagnosticsAreReadOnlyAndThrottled();RetryDiagnosticsPreserveNativeState();InvalidTargetsAndCyclicQueuesAreReportedWithoutRepair();SilentNativeRefillFailureIsObservedOnly();DiagnosticLogFailuresDoNotInterruptProduction();LongRunPreservesNativeQueues();RotationAndLiveEditing();MidroundAndPerLabState();InvalidCompletionNeverAppends();OwnershipAndLifecycle();HooksAndCompiledGuards();RefillAllocationFailure();std::cout<<"Native lab-cycle adapter: read-only throttled diagnostics, long queues, batches, edits, off/drain, ownership, lifecycle and guarded hooks passed\n";}
 #else
 int main(){
+    Fixture f;f.Add(2,3);auto* order=static_cast<UnitOrdersStruct*>(f.Lab()->UnitOrders);
+    order->State=1;order->unknow_1=6;order->unknow_0=12345;order->OrderParameter3=77;
+    order->Order_State=0x82001;order->mask=0x400;f.Lab()->cIsCloaked=0x102;
+    f.Lab()->NetDirtyFlags=0x84;
+    std::array<unsigned char,sizeof(UnitStruct)> nativeUnit;
+    std::array<unsigned char,sizeof(UnitOrdersStruct)> nativeOrder;
+    std::memcpy(nativeUnit.data(),f.Lab(),nativeUnit.size());
+    std::memcpy(nativeOrder.data(),order,nativeOrder.size());
     const auto hooks=hookCreates,reads=readCalls,adjusts=adjustCalls,menus=menuInstalls;
+    const auto logLines=logs.size(),callbacks=GameTickHook::GetInstance()->callbacks.size();
     LabBuildCycles::Install();LabBuildCycles::Shutdown();bool enabled=true;
     assert(!LabBuildCycles::SelectionState(enabled)&&!enabled);assert(!LabBuildCycles::ToggleSelection());
     assert(!LabBuildCycles::IsEnabled(reinterpret_cast<UnitStruct*>(std::uintptr_t(1))));
+    assert(!LabBuildCycles::IsEnabled(f.Lab()));
     assert(hookCreates==hooks&&readCalls==reads&&adjustCalls==adjusts&&menuInstalls==menus);
+    assert(logs.size()==logLines&&GameTickHook::GetInstance()->callbacks.size()==callbacks);
+    assert(std::memcmp(nativeUnit.data(),f.Lab(),nativeUnit.size())==0);
+    assert(std::memcmp(nativeOrder.data(),order,nativeOrder.size())==0);
     std::cout<<"Compiled-out lab cycles leave native state untouched\n";
 }
 #endif
