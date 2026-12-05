@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 4
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: amd64_x86
@@ -26,7 +26,9 @@ jobs:
           assert set(changed) == {header, '.github/workflows/esc-mex-snap-only.yml'}, changed
           original = subprocess.check_output(['git', 'show', base + ':' + header])
           expected = original.replace(b'#define DEFAULT_MEX_SNAP_RADIUS 0', b'#define DEFAULT_MEX_SNAP_RADIUS 3').replace(b'#define MAX_MEX_SNAP_RADIUS 0', b'#define MAX_MEX_SNAP_RADIUS 3')
-          assert Path(header).read_bytes() == expected
+          committed = subprocess.check_output(['git', 'show', 'HEAD:' + header])
+          assert committed == expected
+          assert Path(header).read_bytes().replace(b'\r\n', b'\n') == expected.replace(b'\r\n', b'\n')
           Path('snap-profile.cpp').write_text('#include "config.h"\n#if !defined(TDRAW_CONFIG_ESCALATION) || defined(TDRAW_CONFIG_PROTA)\n#error Wrong mod profile\n#endif\nstatic_assert(TA_HOOK_ENABLE == 1, "TA hook required");\nstatic_assert(DEFAULT_MEX_SNAP_RADIUS == 3 && MAX_MEX_SNAP_RADIUS == 3, "Expected adjustable 0-3 snapping");\n')
           subprocess.run(['cl', '/nologo', '/c', '/DTDRAW_CONFIG_ESCALATION', '/Isrc/DDraw', 'snap-profile.cpp'], check=True)
       - name: Build the Escalation DLL
