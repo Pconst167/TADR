@@ -33,7 +33,7 @@ static_assert(offsetof(UnitDefStruct, UnitTypeMask_0) == 0x241, "Native definiti
 namespace
 {
     constexpr unsigned kMaximumSlots = 65535u;
-    constexpr unsigned kHookCount = 5u;
+    constexpr unsigned kHookCount = 6u;
     bool g_installed = false;
     std::unique_ptr<InlineSingleHook> g_hooks[kHookCount];
 
@@ -112,15 +112,21 @@ namespace
         return buffer ? OverrideGate(buffer, buffer->Ecx, 0x0048c4cdu) : 0;
     }
 
+    int __stdcall TickSelectProc(PInlineX86StackBuffer buffer)
+    {
+        return buffer ? OverrideGate(buffer, buffer->Esi, 0x0048ae36u) : 0;
+    }
+
     // Only bypass the completion test. Owner/state checks before these sites
     // and the native transfer/transport checks after them continue unchanged.
-    // No simulation dispatcher, construction value, health or definition is
-    // patched. The native build GUI and its 0x41AA00 command handler are used.
+    // Construction/production dispatch, build fraction, health and definitions
+    // are unchanged. The native GUI and its 0x41AA00 command handler are used.
     constexpr unsigned char kCursorBytes[] = {0xf6,0xc4,0x40,0x74,0x47};
     constexpr unsigned char kSelectBytes[] = {0x0f,0x84,0x44,0x01,0x00,0x00};
     constexpr unsigned char kMenuBytes[] = {0x0f,0x84,0xd1,0x03,0x00,0x00};
     constexpr unsigned char kSanitizeBytes[] = {0xf6,0xc4,0x40,0x74,0x20};
     constexpr unsigned char kRectangleBytes[] = {0x0f,0x84,0xb5,0x00,0x00,0x00};
+    constexpr unsigned char kTickSelectBytes[] = {0xf6,0xc4,0x40,0x74,0x20};
 
     struct HookSite
     {
@@ -136,7 +142,11 @@ namespace
         {0x0048c85eu, kSelectBytes, sizeof(kSelectBytes), SelectProc},
         {0x0041ad02u, kMenuBytes, sizeof(kMenuBytes), MenuProc},
         {0x0048c9d2u, kSanitizeBytes, sizeof(kSanitizeBytes), SanitizeProc},
-        {0x0048c4c7u, kRectangleBytes, sizeof(kRectangleBytes), RectangleProc}
+        {0x0048c4c7u, kRectangleBytes, sizeof(kRectangleBytes), RectangleProc},
+        // The main per-unit tick has its own selection sanitizer, separate
+        // from the transport sanitizer above. Keep selection through normal
+        // construction ticks, preserving its later transfer/transport guards.
+        {0x0048ae31u, kTickSelectBytes, sizeof(kTickSelectBytes), TickSelectProc}
     };
 
     // Check each preceding comparison too: the branch must still be testing
@@ -149,6 +159,8 @@ namespace
         {0xd9,0x81,0x04,0x01,0x00,0x00,0xd8,0x1d,0x58,0xd7,0x4f,0x00,0xdf,0xe0};
     constexpr unsigned char kCompareMenu[] =
         {0xd9,0x85,0x04,0x01,0x00,0x00,0xd8,0x1d,0x88,0xcc,0x4f,0x00,0xdf,0xe0};
+    constexpr unsigned char kCompareTickSelect[] =
+        {0xd9,0x86,0x04,0x01,0x00,0x00,0xd8,0x1d,0x48,0xd7,0x4f,0x00,0xdf,0xe0};
     constexpr unsigned char kStatusTest[] = {0xf6,0xc4,0x40};
     constexpr unsigned char kZero[] = {0x00,0x00,0x00,0x00};
 
@@ -170,10 +182,12 @@ namespace
             && Bytes(0x0041acf1u, kCompareMenu, sizeof(kCompareMenu))
             && Bytes(0x0048c9c4u, kCompareEdx, sizeof(kCompareEdx))
             && Bytes(0x0048c4b6u, kCompareEcx, sizeof(kCompareEcx))
+            && Bytes(0x0048ae23u, kCompareTickSelect, sizeof(kCompareTickSelect))
             && Bytes(0x0048c85bu, kStatusTest, sizeof(kStatusTest))
             && Bytes(0x0041acffu, kStatusTest, sizeof(kStatusTest))
             && Bytes(0x0048c4c4u, kStatusTest, sizeof(kStatusTest))
             && Bytes(0x004fd758u, kZero, sizeof(kZero))
+            && Bytes(0x004fd748u, kZero, sizeof(kZero))
             && Bytes(0x004fcc88u, kZero, sizeof(kZero));
     }
 }
@@ -219,7 +233,7 @@ namespace FactoryPrequeue
             IDDrawSurface::OutptTxt("[FactoryPrequeue] installation failed; left disabled");
             return;
         }
-        IDDrawSurface::OutptTxt("[FactoryPrequeue] build=native-prequeue-v1");
+        IDDrawSurface::OutptTxt("[FactoryPrequeue] build=native-prequeue-v2");
     }
 
     void Shutdown()

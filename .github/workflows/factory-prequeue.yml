@@ -55,7 +55,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
           python src/DDraw/test/verify_player_upgrades.py src/DDraw/Public/tdraw.dll --mask ${{ matrix.mask }}
           if ($LASTEXITCODE -ne 0) { throw 'Retained feature check failed' }
-          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert (b'[FactoryPrequeue] build=native-prequeue-v1' in b)==bool(${{ matrix.prequeue }}); assert b'diagnostic=stall-v1' not in b"
+          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert (b'[FactoryPrequeue] build=native-prequeue-v2' in b)==bool(${{ matrix.prequeue }}); assert b'diagnostic=stall-v1' not in b"
           if ($LASTEXITCODE -ne 0) { throw 'Prequeue switch verification failed' }
           python src/DDraw/tools/check_win7_imports.py src/DDraw/Public/tdraw.dll
           if ($LASTEXITCODE -ne 0) { throw 'Windows 7 compatibility failed' }

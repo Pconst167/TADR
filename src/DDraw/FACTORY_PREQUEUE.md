@@ -22,13 +22,16 @@ become eligible after construction has actually begun.
 
 ## Native behavior
 
-Five checked selection/menu gates allow an unfinished factory through TA's
+Six checked selection/menu gates allow an unfinished factory through TA's
 normal cursor, click, rectangle, selection-retention and build-menu paths:
-`0x48D34E`, `0x48C85E`, `0x48C4C7`, `0x48C9D2`, and `0x41AD02`.
+`0x48D34E`, `0x48C85E`, `0x48C4C7`, `0x48C9D2`, `0x48AE31`, and `0x41AD02`.
 Preflight verifies the exact original branches, preceding remaining-build
 comparisons and zero constants before installing any hook. Native ownership,
 transfer-cooldown and transport guards stay in place. Hook installation fails
 closed on incompatible code. Shutdown removes the hooks in reverse order.
+The per-unit tick gate at `0x48AE31` keeps the selected flag set across ticks;
+the native build-card handler at `0x41ABE5` otherwise rejects clicks even when
+the cached factory menu remains visible.
 The predicate inspects the remaining-build fraction as integer IEEE-754 bits,
 so selection callbacks do not disturb the native x87 comparison state.
 

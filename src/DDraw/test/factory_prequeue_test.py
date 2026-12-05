@@ -3,7 +3,7 @@
 
 The Linux fixture uses host-width unit pointers/register buffers, so only the
 production Win32 layout assertions and SEH syntax are adapted. Eligibility,
-all five routers, byte preflight and installation rollback run from the actual
+all six routers, byte preflight and installation rollback run from the actual
 FactoryPrequeue.cpp. ASan/UBSan check both enabled and compiled-out builds.
 
 The native queue audit is separate static evidence: GETBUILT (0x402DA0,
@@ -33,6 +33,7 @@ SPANS = (
     (0x0041AD02, '0f 84 d1 03 00 00'),
     (0x0048C9D2, 'f6 c4 40 74 20'),
     (0x0048C4C7, '0f 84 b5 00 00 00'),
+    (0x0048AE31, 'f6 c4 40 74 20'),
     (0x0048D340, 'd9 85 04 01 00 00 d8 1d 58 d7 4f 00 df e0'),
     (0x0048C84D, 'd9 85 04 01 00 00 d8 1d 58 d7 4f 00 df e0'),
     (0x0041ACF1, 'd9 85 04 01 00 00 d8 1d 88 cc 4f 00 df e0'),
@@ -43,6 +44,8 @@ SPANS = (
     (0x0048C4C4, 'f6 c4 40'),
     (0x004FD758, '00 00 00 00'),
     (0x004FCC88, '00 00 00 00'),
+    (0x0048AE23, 'd9 86 04 01 00 00 d8 1d 48 d7 4f 00 df e0'),
+    (0x004FD748, '00 00 00 00'),
 )
 
 
@@ -114,6 +117,7 @@ constexpr int TAInGame=6,Player_LocalHuman=1;
 constexpr unsigned WATCH=0x40,builder=0x40;
 constexpr int INLINE_5BYTESLAGGERJMP=0x1002;
 constexpr int X86STRACKBUFFERCHANGE=0x7798FFAA;
+constexpr unsigned expectedHookCount=6;
 struct PlayerInfo { unsigned PropertyMask=0; };
 struct PlayerStruct {
     int PlayerActive=1,My_PlayerType=Player_LocalHuman;
@@ -179,9 +183,9 @@ public:
         ++hookAttempts;
         if(hookAttempts==throwHookNumber)throw std::bad_alloc();
         assert(mode==INLINE_5BYTESLAGGERJMP&&router);
-        const auto found=std::find_if(std::begin(nativeSpans),std::begin(nativeSpans)+5,
+        const auto found=std::find_if(std::begin(nativeSpans),std::begin(nativeSpans)+expectedHookCount,
             [where](const NativeSpan& span){return span.address==where;});
-        assert(found!=std::begin(nativeSpans)+5&&length==found->bytes.size());
+        assert(found!=std::begin(nativeSpans)+expectedHookCount&&length==found->bytes.size());
         requested.assign(length,0x90);requested[0]=0xe9;
         for(unsigned i=1;i<5;++i)requested[i]=static_cast<unsigned char>((where>>(i*3))^0xa5);
         if(where!=missingPatchAddress)m_NewBytes_Pbyte=requested.data();
@@ -260,7 +264,8 @@ struct Fixture {
 #if FACTORY_PREQUEUE_ENABLE
 void EligibleAndReadOnly(){
     Fixture f;f.Check(f.Lab(),false);f.Install();f.Check(f.Lab(),true);
-    assert(g_installed&&liveHooks.size()==5);
+    assert(g_installed&&kHookCount==expectedHookCount&&liveHooks.size()==expectedHookCount);
+    assert(logs.back()=="[FactoryPrequeue] build=native-prequeue-v2");
     f.Check(f.units.data()+5,true); // The native pool end is inclusive.
     f.Lab()->UnitSelected|=0x10;f.Check(f.Lab(),true);
     for(std::uint32_t bits:{0x00000001u,0x007fffffu,0x00800000u,0x3f000000u,0x3f7fffffu,0x3f800000u}){
@@ -326,7 +331,8 @@ void RoutersPreserveContext(){
         {SelectProc,0x0048c864u,&InlineX86StackBuffer::Ebp},
         {MenuProc,0x0041ad08u,&InlineX86StackBuffer::Ebp},
         {SanitizeProc,0x0048c9d7u,&InlineX86StackBuffer::Edx},
-        {RectangleProc,0x0048c4cdu,&InlineX86StackBuffer::Ecx}
+        {RectangleProc,0x0048c4cdu,&InlineX86StackBuffer::Ecx},
+        {TickSelectProc,0x0048ae36u,&InlineX86StackBuffer::Esi}
     };
     for(unsigned i=0;i<std::size(cases);++i){
         const auto& item=cases[i];
@@ -353,6 +359,8 @@ void RoutersPreserveContext(){
     FactoryPrequeue::Shutdown();assert(!g_installed);
     InlineX86StackBuffer context;context.Ebp=reinterpret_cast<std::uintptr_t>(f.Lab());
     const auto before=BytesOf(context);assert(CursorProc(&context)==0&&BytesOf(context)==before);
+    context.Esi=reinterpret_cast<std::uintptr_t>(f.Lab());
+    const auto tickBefore=BytesOf(context);assert(TickSelectProc(&context)==0&&BytesOf(context)==tickBefore);
 }
 
 void InstallationGuards(){
@@ -367,7 +375,7 @@ void InstallationGuards(){
         assert(f.Snapshot()==before);f.Check(f.Lab(),false);
         badAddress=shortReadAddress=failedReadAddress=0;
     }
-    for(unsigned failure=1;failure<=5;++failure){
+    for(unsigned failure=1;failure<=expectedHookCount;++failure){
         const auto creates=hookCreates,deletes=hookDeletes;
         const auto before=f.Snapshot();throwHookNumber=hookAttempts+failure;
         f.Install();assert(!g_installed&&liveHooks.empty());
@@ -375,7 +383,7 @@ void InstallationGuards(){
         for(unsigned i=0;i<std::size(nativeSpans);++i)assert(nativeMemory[i].bytes==nativeSpans[i].bytes);
         f.Check(f.Lab(),false);throwHookNumber=0;
     }
-    for(unsigned site=0;site<5;++site)for(unsigned failure=0;failure<4;++failure){
+    for(unsigned site=0;site<expectedHookCount;++site)for(unsigned failure=0;failure<4;++failure){
         const auto creates=hookCreates,deletes=hookDeletes;const auto before=f.Snapshot();
         const unsigned address=nativeSpans[site].address;
         if(failure==0)failedWriteAddress=address;
@@ -389,13 +397,13 @@ void InstallationGuards(){
         failedWriteAddress=shortPatchedReadAddress=failedPatchedReadAddress=missingPatchAddress=0;
     }
     const auto before=f.Snapshot();const auto reads=readCalls,creates=hookCreates;
-    f.Install();assert(g_installed&&liveHooks.size()==5&&hookCreates==creates+5);
-    assert(readCalls==reads+std::size(nativeSpans)+5&&f.Snapshot()==before);
+    f.Install();assert(g_installed&&liveHooks.size()==expectedHookCount&&hookCreates==creates+expectedHookCount);
+    assert(readCalls==reads+std::size(nativeSpans)+expectedHookCount&&f.Snapshot()==before);
     f.Check(f.Lab(),true);
     const auto installedReads=readCalls,installedCreates=hookCreates;f.Install();
     assert(readCalls==installedReads&&hookCreates==installedCreates);
     deletedHooks.clear();FactoryPrequeue::Shutdown();assert(!g_installed&&liveHooks.empty());
-    for(unsigned i=0;i<5;++i)assert(deletedHooks[i]==nativeSpans[4-i].address);
+    for(unsigned i=0;i<expectedHookCount;++i)assert(deletedHooks[i]==nativeSpans[expectedHookCount-1-i].address);
     for(unsigned i=0;i<std::size(nativeSpans);++i)assert(nativeMemory[i].bytes==nativeSpans[i].bytes);
     assert(f.Snapshot()==before);f.Check(f.Lab(),false);
     const auto removed=hookDeletes;FactoryPrequeue::Shutdown();assert(hookDeletes==removed);
@@ -404,7 +412,7 @@ void InstallationGuards(){
 int main(){
     EligibleAndReadOnly();RejectUnits();RejectWorlds();RoutersPreserveContext();InstallationGuards();
     assert(liveHooks.empty()&&hookCreates==hookDeletes);
-    std::cout<<"Factory prequeue: eligibility, five immutable UI gates, 15 preflight spans and rollback passed\n";
+    std::cout<<"Factory prequeue v2: eligibility, six immutable UI gates, 18 preflight spans and rollback passed\n";
 }
 #else
 int main(){
