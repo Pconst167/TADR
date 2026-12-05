@@ -2,10 +2,15 @@
 """Execute reviewed selection/card bytes through the real Win32 hook library.
 
 Requires the existing Win32 MSVC environment. No game is launched or attached.
-The test executable lives at 0x10000000; VirtualAlloc reserves fixture memory
-at the retail addresses. Only the selection section and card acceptance test
-execute there, ending at harmless test RET instructions. This is not a test
-of construction, rendering, production queues or multiplayer simulation.
+The test executable lives at 0x10000000. Reviewed TA fixture addresses are
+rebased by +0x20000000 to avoid Windows NLS mappings at the retail addresses.
+Instruction bytes and relative branches stay identical except for relocation
+of absolute x87 zero operands. Production hook addresses/comparison signatures
+are rebased in the generated test copy only. The original reviewed snapshots
+are retained and checked against that narrowly defined relocation.
+Only the selection section and card acceptance test execute, ending at harmless
+test RET instructions. This does not test construction, rendering, production
+queues or multiplayer simulation.
 
 --emit DIRECTORY writes the generated files without requiring Windows, for
 inspection. Normal execution compiles and runs the fixture using cl.
@@ -13,12 +18,15 @@ inspection. Normal execution compiles and runs the fixture using cl.
 import argparse
 import os
 from pathlib import Path
+import re
+import struct
 import subprocess
 import tempfile
 
 from factory_prequeue_test import SPANS
 
 ROOT = Path(__file__).resolve().parent.parent
+REBASE = 0x20000000
 
 # Literal independent disassembly: 48AE13..48AE5E, followed by a test RET.
 TICK_ADDRESS = 0x0048AE13
@@ -34,11 +42,38 @@ CARD_ADDRESS = 0x0041ABD9
 CARD = bytes.fromhex('8b 8d 10 01 00 00 c1 e9 04 f6 c1 01 0f 84 88 00 00 00')
 
 
+def relocate_x87(data):
+    """Change only the absolute zero address in one reviewed FLD/FCOMP span."""
+    assert len(data) == 14 and data[:2] in (b'\xd9\x85', b'\xd9\x82', b'\xd9\x81', b'\xd9\x86')
+    assert data[2:8] == bytes.fromhex('04 01 00 00 d8 1d') and data[12:] == b'\xdf\xe0'
+    absolute = struct.unpack_from('<I', data, 8)[0]
+    assert absolute in (0x004FD748, 0x004FD758, 0x004FCC88)
+    relocated = data[:8] + struct.pack('<I', absolute + REBASE) + data[12:]
+    assert relocated[:8] == data[:8] and relocated[12:] == data[12:]
+    assert struct.unpack_from('<I', relocated, 8)[0] - REBASE == absolute
+    return relocated
+
+
+def rebase_literals(source):
+    return re.sub(r'0x004[0-9a-fA-F]{5}(?![0-9a-fA-F])',
+                  lambda match: f'0x{int(match[0], 16) + REBASE:08x}', source)
+
+
 def adapted_production():
     source = (ROOT / 'FactoryPrequeue.cpp').read_text(encoding='utf-8')
     # Keep native packing assertions, SEH, eligibility and routers intact.
-    return '\n'.join(line for line in source.splitlines()
-                     if not line.startswith('#include'))
+    source = '\n'.join(line for line in source.splitlines()
+                       if not line.startswith('#include'))
+    reviewed = {bytes.fromhex(encoded) for _, encoded in SPANS
+                if len(bytes.fromhex(encoded)) == 14}
+    def comparison(match):
+        original = bytes(int(value, 16) for value in re.findall(r'0x([0-9a-fA-F]{2})', match[2]))
+        assert original in reviewed, f'Unreviewed comparison signature: {match[1]}'
+        return match[1] + byte_array(relocate_x87(original)) + match[3]
+    source, count = re.subn(r'(constexpr unsigned char kCompare\w+\[\]\s*=\s*\{)([^}]+)(\};)',
+                            comparison, source)
+    assert count == 5, f'Unexpected comparison signature count: {count}'
+    return rebase_literals(source)
 
 
 HARNESS = r'''
@@ -99,14 +134,12 @@ struct IDDrawSurface {static void OutptTxt(const char* text){std::puts(text);}};
 
 // PRODUCTION
 
-struct NativeSpan {unsigned address;const BYTE* bytes;std::size_t size;};
+struct NativeSpan {unsigned reviewedAddress,address;const BYTE* reviewed;const BYTE* bytes;std::size_t size;};
 // SPAN_ARRAYS
 const NativeSpan nativeSpans[]={
 // SPAN_TABLE
 };
-// Reserve only allocation-granularity regions containing reviewed bytes.
-// Reserving the whole 0x400000..0x600000 interval can overlap unrelated
-// loader/CRT allocations even though none of our actual sites overlap them.
+// Reserve only regions containing the rebased reviewed instructions/data.
 static const unsigned nativeRegionBases[]={// REGION_BASES
 };
 constexpr std::size_t nativeRegionSize=0x10000u;
@@ -268,7 +301,14 @@ int __cdecl main(){
         regions[reserved++]=memory;
         std::memset(memory,0xcc,nativeRegionSize);
     }
-    for(const auto& span:nativeSpans)std::memcpy(reinterpret_cast<void*>(span.address),span.bytes,span.size);
+    for(const auto& span:nativeSpans){
+        assert(span.address==span.reviewedAddress+0x20000000u);
+        for(std::size_t i=0;i<span.size;++i){
+            const bool operand=span.size==14&&span.reviewed[0]==0xd9&&i>=8&&i<12;
+            if(!operand)assert(span.reviewed[i]==span.bytes[i]);
+        }
+        std::memcpy(reinterpret_cast<void*>(span.address),span.bytes,span.size);
+    }
     // The only test changes to retail flow are RET endpoints and card result
     // markers, after the literal reviewed instructions under test.
     std::memcpy(reinterpret_cast<void*>(0x0048ae13u),tickBytes,sizeof(tickBytes));
@@ -301,7 +341,7 @@ int __cdecl main(){
             assert(std::memcmp(reinterpret_cast<void*>(span.address),span.bytes,span.size)==0);
     }
     for(auto* memory:regions)assert(VirtualFree(memory,0,MEM_RELEASE));
-    std::puts("Native Win32 factory prequeue: real hooks, tick/card acceptance, fallback guards, stack/registers, x87 balance and unchanged Nano passed");
+    std::puts("Rebased native Win32 factory prequeue: real hooks, tick/card acceptance, fallback guards, stack/registers, x87 balance and unchanged Nano passed");
 }
 '''
 
@@ -315,14 +355,18 @@ def emit(folder):
     arrays, table = [], []
     for index, (address, encoded) in enumerate(SPANS):
         data = bytes.fromhex(encoded)
-        arrays.append(f'static const BYTE span{index}[]={{' + byte_array(data) + '};')
-        table.append(f'    {{0x{address:08x}u,span{index},sizeof(span{index})}},')
+        relocated = relocate_x87(data) if len(data) == 14 else data
+        arrays.append(f'static const BYTE reviewedSpan{index}[]={{' + byte_array(data) + '};')
+        arrays.append(f'static const BYTE span{index}[]={{' + byte_array(relocated) + '};')
+        table.append(f'    {{0x{address:08x}u,0x{address + REBASE:08x}u,reviewedSpan{index},span{index},sizeof(span{index})}},')
     assert len(TICK) == 0x48AE60 - TICK_ADDRESS
     assert len(CARD) == 0x41ABEB - CARD_ADDRESS
     tick_guard = next(bytes.fromhex(encoded) for address, encoded in SPANS
                       if address == 0x0048AE31)
     assert TICK[0x48AE31 - TICK_ADDRESS:0x48AE36 - TICK_ADDRESS] == tick_guard
-    source = HARNESS.replace('// PRODUCTION', adapted_production())
+    # Rebase harness code-address literals before adding the original snapshot
+    # metadata, whose retail addresses must remain independently reviewable.
+    source = rebase_literals(HARNESS).replace('// PRODUCTION', adapted_production())
     source = source.replace('// SPAN_ARRAYS', '\n'.join(arrays))
     source = source.replace('// SPAN_TABLE', '\n'.join(table))
     ranges = [(address, len(bytes.fromhex(encoded))) for address, encoded in SPANS]
@@ -331,8 +375,10 @@ def emit(folder):
     regions = sorted({point & ~0xffff for address, size in ranges
                       for point in (address, address + size - 1)})
     assert regions == [0x00410000, 0x00480000, 0x004f0000]
-    source = source.replace('// REGION_BASES', ','.join(f'0x{base:08x}u' for base in regions))
-    source = source.replace('// TICK_BYTES', byte_array(TICK))
+    source = source.replace('// REGION_BASES', ','.join(f'0x{base + REBASE:08x}u' for base in regions))
+    relocated_tick = TICK[:16] + relocate_x87(TICK[16:30]) + TICK[30:]
+    assert relocated_tick[:24] == TICK[:24] and relocated_tick[28:] == TICK[28:]
+    source = source.replace('// TICK_BYTES', byte_array(relocated_tick))
     source = source.replace('// CARD_BYTES', byte_array(CARD))
     cpp = folder / 'factory-prequeue-native.cpp'
     cpp.write_text(source, encoding='utf-8')
