@@ -73,8 +73,8 @@ namespace
 
     static_assert(offsetof(ButtonSequence,PtrFrameAry) == 0x28, "Native GAF frame table moved");
     static_assert(offsetof(GAFFrame,PtrFrameBits) == 0x10, "Native GAF pixels moved");
-    ButtonArt g_armArt;
-    ButtonArt g_coreArt;
+    ButtonArt g_armArt[2];
+    ButtonArt g_coreArt[2];
 
     bool Matches(unsigned address, const unsigned char* bytes, std::size_t length)
     {
@@ -146,7 +146,7 @@ namespace
             && original.xpos == button->xpos && original.ypos == button->ypos ? slot : -1;
     }
 
-    void InitialiseArt(ButtonArt& art, unsigned width, const unsigned char* pixels)
+    void InitialiseArt(ButtonArt& art, unsigned width, const unsigned char* pixels, unsigned state)
     {
         if (art.ready) return;
         art.Sequence.Frames=LabBuildCycleArt::Frames;
@@ -158,7 +158,10 @@ namespace
             frame.Width=static_cast<unsigned short>(width);
             frame.Height=LabBuildCycleArt::Height;
             frame.Background=LabBuildCycleArt::Transparent;
-            frame.PtrFrameBits=const_cast<unsigned char*>(pixels+i*width*LabBuildCycleArt::Height);
+            // Normal OFF/ON frames are shared; pressed/disabled captions
+            // follow this sequence's state without changing native input.
+            const unsigned image=i < 2 ? i : i+state*2;
+            frame.PtrFrameBits=const_cast<unsigned char*>(pixels+image*width*LabBuildCycleArt::Height);
             art.Sequence.PtrFrameAry[i].PtrFrame=&frame;
             art.Sequence.PtrFrameAry[i].Animated=10;
         }
@@ -184,10 +187,12 @@ namespace
     {
         auto* button=reinterpret_cast<GUI1IDControl*>(&layer->ControlsAry[index]);
         if (button->GadgetArchive || (button->gaffile & 1)) return false;
-        ButtonArt& art=CoreMenu(layer) ? g_coreArt : g_armArt;
-        if (&art == &g_coreArt)
-            InitialiseArt(art,LabBuildCycleArt::CoreWidth,&LabBuildCycleArt::Core[0][0]);
-        else InitialiseArt(art,LabBuildCycleArt::ArmWidth,&LabBuildCycleArt::Arm[0][0]);
+        const unsigned state=button->status_curnt == 1 ? 1 : 0;
+        const bool core=CoreMenu(layer);
+        ButtonArt& art=core ? g_coreArt[state] : g_armArt[state];
+        if (core)
+            InitialiseArt(art,LabBuildCycleArt::CoreWidth,&LabBuildCycleArt::Core[0][0],state);
+        else InitialiseArt(art,LabBuildCycleArt::ArmWidth,&LabBuildCycleArt::Arm[0][0],state);
         const auto address=reinterpret_cast<std::uintptr_t>(&art.Sequence);
         const int borrowed=BorrowedSlot(layer,index);
         const int width=borrowed > 0 ? layer->ControlsAry[borrowed].width : art.Frames[0].Width;
@@ -298,7 +303,7 @@ namespace
         button->ypos=static_cast<short>(y);
         button->width=static_cast<short>(width);
         button->height=static_cast<short>(height);
-        button->attribs=2; // native centered button text
+        button->attribs=0x100; // Embedded small captions; native disabled-frame handling.
         button->colorf=0;
         button->fontnumber=reference->fontnumber;
         button->active=1;
@@ -311,7 +316,7 @@ namespace
         }
         std::memcpy(button->text,kButtonText,sizeof(kButtonText));
         // No archive or font ownership is copied. Bind a borrowed static GAF
-        // face below; native DrawButton still supplies the labels and font.
+        // face below; native DrawButton supplies the state and pressed feedback.
         root.totalgadgets=static_cast<short>(index);
         SetButtonArt(layer,index);
         return index;

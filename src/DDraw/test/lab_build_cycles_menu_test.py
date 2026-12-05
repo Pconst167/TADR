@@ -261,6 +261,7 @@ void OrdinaryButtonsAndClicks(){
     auto* b=f.Cycle();assert(b&&b->id==1&&b->active&&b->stages==2&&b->status_curnt==0);
     assert(std::strcmp(b->text,"CYCLE OFF")==0&&std::strcmp(b->text+10,"CYCLE ON")==0);
     assert((static_cast<unsigned short>(b->quickkey)&0xffu)=='C'&&(static_cast<unsigned short>(b->quickkey)>>8)==0);
+    assert(b->attribs==0x100); // Embedded captions and native disabled frames.
     assert(b->width>=90&&b->height>=16&&b->fontnumber==2&&b->colorf==0);
     assert(b->ypos>=420&&b->ypos+b->height<=608&&f.native.Guards());
     const auto drawn=drawCalls;LabBuildCycleMenu::Update();assert(drawCalls==drawn&&f.native.entries[0].totalgadgets==count+1);
@@ -368,14 +369,16 @@ void FixedArtworkAndFeedback(){
             for(unsigned i=0;i<4;++i){
                 const auto* entry=reinterpret_cast<const GAFENTRY*>(reinterpret_cast<const unsigned char*>(observedArt)
                     +offsetof(GAFSequence,PtrFrameAry)+i*sizeof(GAFENTRY));
-                const auto* expectedPixels=side?LabBuildCycleArt::Core[i]:LabBuildCycleArt::Arm[i];
+                const unsigned imageIndex=i < 2 ? i : i+(f.Cycle()->status_curnt==1 ? 2 : 0);
+                const auto* expectedPixels=side?LabBuildCycleArt::Core[imageIndex]:LabBuildCycleArt::Arm[imageIndex];
                 const auto* image=entry->PtrFrame;
                 assert(entry->Animated==10&&image&&image->Width==(side?LabBuildCycleArt::CoreWidth:LabBuildCycleArt::ArmWidth));
                 assert(image->Height==LabBuildCycleArt::Height&&image->Background==LabBuildCycleArt::Transparent);
                 assert(!image->Compressed&&!image->FramePointers&&!image->xPosition&&!image->yPosition);
                 assert(std::memcmp(image->PtrFrameBits,expectedPixels,image->Width*image->Height)==0);
             }
-            const auto* expected=side?LabBuildCycleArt::Core[frame]:LabBuildCycleArt::Arm[frame];
+            const unsigned imageIndex=frame < 2 ? frame : frame+(f.Cycle()->status_curnt==1 ? 2 : 0);
+            const auto* expected=side?LabBuildCycleArt::Core[imageIndex]:LabBuildCycleArt::Arm[imageIndex];
             const unsigned width=side?LabBuildCycleArt::CoreWidth:LabBuildCycleArt::ArmWidth;
             assert(observedImage==std::vector<unsigned char>(expected,expected+width*LabBuildCycleArt::Height));
             assert(observedFont==2&&f.Cycle()->fontnumber==2&&f.Cycle()->colorf==0);
@@ -383,7 +386,7 @@ void FixedArtworkAndFeedback(){
             unchangedPalette();
         };
         LabBuildCycleMenu::Update();expectedFrame(0);
-        const int index=f.Index();auto* button=f.Cycle();const auto bound=button->GadgetGaf;
+        const int index=f.Index();auto* button=f.Cycle();auto bound=button->GadgetGaf;
         const unsigned width=side?LabBuildCycleArt::CoreWidth:LabBuildCycleArt::ArmWidth;
         const unsigned height=LabBuildCycleArt::Height;
         assert(width>0&&height>0&&height<=32&&width<128);
@@ -410,13 +413,19 @@ void FixedArtworkAndFeedback(){
                 static_cast<unsigned char*>(f.cached.lpSurface)[y*f.cached.lPitch+x]=0xee;
         LabBuildCycleMenu::Update();assert(button->GadgetGaf==bound&&sounds.size()==soundCount);
         FakeDrawButton(&gui,index);expectedFrame(0);
+        button->status_init=1;FakeDrawButton(&gui,index);expectedFrame(2);
+        button->status_init=0;button->grayedout=1;FakeDrawButton(&gui,index);expectedFrame(3);
+        button->grayedout=0;FakeDrawButton(&gui,index);expectedFrame(0);
         // Mouse and native C hotkey dispatch both arrive at the same real
         // OnCommand wrapper; the native shortcut itself is recorded in quickkey.
         f.Click(index);assert(button->status_curnt==1);expectedFrame(1);
+        assert(button->GadgetGaf!=bound);bound=button->GadgetGaf;
         assert(sounds.size()==soundCount+1&&sounds.back()=="specialorders");
         button->status_init=1;FakeDrawButton(&gui,index);expectedFrame(2);
         assert(sounds.size()==soundCount+1); // a press/redraw is not another order
         button->status_init=0;FakeDrawButton(&gui,index);expectedFrame(1);
+        button->grayedout=1;FakeDrawButton(&gui,index);expectedFrame(3);
+        button->grayedout=0;FakeDrawButton(&gui,index);expectedFrame(1);
         // A native forced page refresh can replace the art binding. The late
         // presentation update repairs exactly this button before the page blit.
         button->GadgetGaf=0;FakeDrawButton(&gui,index);assert(!observedArt);

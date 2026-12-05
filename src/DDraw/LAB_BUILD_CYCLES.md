@@ -2,7 +2,7 @@
 
 Select a completed factory and use **Cycle Off / Cycle On** in its normal
 orders panel, or press **C** to toggle it. The native button underlines its
-shortcut and uses fixed, embedded faction button images. A successful mouse
+shortcut and uses small, left-aligned captions in fixed, embedded faction button images. A successful mouse
 or keyboard toggle plays TA's normal `specialorders` sound.
 Cycling starts off for each factory. Add units with the ordinary
 build buttons and quantities; for example, five Flashes followed by one
@@ -25,7 +25,7 @@ The button is a native GUI gadget, drawn and hit-tested by TA alongside the
 existing orders. In the standard filled lab panels it uses the unavailable,
 greyed-out Cloak position. A usable Cloak action is never displaced; a genuinely
 empty row can be used instead. The original placeholder is restored when it is
-needed again. Caption-free button artwork is embedded in the DLL, with native
+needed again. Button artwork and native nine-pixel captions are embedded in the DLL, with native
 normal, pressed and disabled frames. No extra files or overlay window are required.
 It is offered for one owned, completed factory at a time, rather than mobile
 constructors or stockpile weapons. Other commands keep their original behavior.
