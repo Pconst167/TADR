@@ -220,7 +220,7 @@ void NativeGuards(){
     {Fixture f;f.Lab()->UnitSelected&=~0x10u;CheckTick(f,false);}
 }
 
-int main(){
+int __cdecl main(){
     auto* memory=static_cast<BYTE*>(VirtualAlloc(reinterpret_cast<void*>(0x00400000u),
         0x200000,MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE));
     assert(memory==reinterpret_cast<BYTE*>(0x00400000u));
@@ -312,7 +312,10 @@ def main():
         folder = Path(directory)
         cpp, hooks = emit(folder)
         binary = folder / 'factory-prequeue-native.exe'
-        subprocess.run(['cl', '/nologo', '/std:c++17', '/EHsc', '/W3', '/O2',
+        # Match ddraw.vcxproj's CallingConvention=StdCall: the unchanged
+        # hook header relies on /Gz for GetOpCodeSize's declaration, while
+        # its implementation explicitly declares __stdcall.
+        subprocess.run(['cl', '/nologo', '/std:c++17', '/EHsc', '/W3', '/O2', '/Gz',
             '/Oy-', '/MT', '/DFACTORY_PREQUEUE_ENABLE=1', '/D_CRT_SECURE_NO_WARNINGS',
             '/I' + str(ROOT), '/I' + str(ROOT / 'hook'), str(cpp),
             *(str(hook) for hook in hooks), '/Fe:' + str(binary),
