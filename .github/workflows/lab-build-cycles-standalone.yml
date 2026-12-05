@@ -1,0 +1,67 @@
+name: Validate standalone factory build cycles
+on:
+  push:
+    branches: ['build/lab-build-cycles-standalone-20261205']
+permissions:
+  contents: read
+jobs:
+  behavior:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate native controller, menu and all mod switches
+        run: |
+          python3 src/DDraw/test/lab_build_cycles_test.py
+          python3 src/DDraw/test/lab_build_cycles_menu_test.py
+          python3 src/DDraw/tools/config_table.py --markdown
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: escalation, mod: ESCALATION, cycles: 1}
+          - {name: prota, mod: PROTA, cycles: 0}
+          - {name: mayhem, mod: MAYHEM, cycles: 0}
+          - {name: ota, mod: OTA, cycles: 0}
+          - {name: tazero, mod: TAZERO, cycles: 0}
+          - {name: bta, mod: BTA, cycles: 0}
+          - {name: twilight, mod: TWILIGHT, cycles: 0}
+          - {name: escalation-disabled, mod: ESCALATION, cycles: 0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Select disabled ESC variant when requested
+        shell: python
+        run: |
+          from pathlib import Path
+          if '${{ matrix.name }}' == 'escalation-disabled':
+              p = Path('src/DDraw/config_escalation.h')
+              b = p.read_bytes()
+              old = b'#define LAB_BUILD_CYCLES_ENABLE 1'
+              assert b.count(old) == 1
+              p.write_bytes(b.replace(old, b'#define LAB_BUILD_CYCLES_ENABLE 0'))
+      - name: Build and verify selected profile
+        shell: pwsh
+        run: |
+          msbuild src/DDraw/ddraw.vcxproj /p:Configuration=ReleasePublic /p:Platform=Win32 /p:TDRAW_CONFIG=TDRAW_CONFIG_${{ matrix.mod }}
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          python src/DDraw/test/verify_lab_build_cycles.py src/DDraw/Public/tdraw.dll --enabled ${{ matrix.cycles }}
+          if ($LASTEXITCODE -ne 0) { throw 'Cycle feature verification failed' }
+          python src/DDraw/tools/check_win7_imports.py src/DDraw/Public/tdraw.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 7 compatibility failed' }
+          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert b'diagnostic=stall-v1' not in b; assert b'[MexUpgrade] build=' not in b; assert b'[ShootAllHotkey] build=' not in b"
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone source scope failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lab-cycles-only-${{ matrix.name }}
+          path: |
+            src/DDraw/Public/tdraw.dll
+            src/DDraw/Public/tdraw.map
+          if-no-files-found: error
