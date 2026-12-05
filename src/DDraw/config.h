@@ -65,6 +65,12 @@
 #error "UNIT_STATS_PANEL_ENABLE must be 0 or 1"
 #endif
 
+#ifndef FACTORY_PREQUEUE_ENABLE
+#error "Each mod config must define FACTORY_PREQUEUE_ENABLE"
+#elif FACTORY_PREQUEUE_ENABLE != 0 && FACTORY_PREQUEUE_ENABLE != 1
+#error "FACTORY_PREQUEUE_ENABLE must be 0 or 1"
+#endif
+
 #ifndef LAB_BUILD_CYCLES_ENABLE
 #error "Each mod config must define LAB_BUILD_CYCLES_ENABLE"
 #elif LAB_BUILD_CYCLES_ENABLE != 0 && LAB_BUILD_CYCLES_ENABLE != 1

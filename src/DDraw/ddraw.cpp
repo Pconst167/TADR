@@ -53,6 +53,7 @@ using namespace std;
 #include "UnitIdentity.h"
 #include "ReloadBars.h"
 #include "LabBuildCycles.h"
+#include "FactoryPrequeue.h"
 #include "DrawnMove.h"
 #include "PrependOrders.h"
 #include "AlliedCursors.h"
@@ -288,6 +289,7 @@ bool APIENTRY DllMain(HINSTANCE hinst, unsigned long reason, void*)
 		UnitStatusCounters::Install();
 		UnitStatsPanel::Install();
 		ReloadBars::Install();
+		FactoryPrequeue::Install();
 		LabBuildCycles::Install();
 #if HEALTH_BAR_COLORS_ENABLE
 		HealthBarColors::Install();          // own bytes only: the 5-byte entry of Unit_DrawHealthBar 0x46A430 (ReloadBars and UnitStatusCounters hook its caller, 0x469CB1 / 0x469CF9)
@@ -362,6 +364,7 @@ bool APIENTRY DllMain(HINSTANCE hinst, unsigned long reason, void*)
 		NanoframeNoLos::Shutdown();
 #endif
 		LabBuildCycles::Shutdown();
+		FactoryPrequeue::Shutdown();
 		ReloadBars::Shutdown();
 		UnitStatsPanel::Shutdown();
 		UnitStatusCounters::Shutdown();

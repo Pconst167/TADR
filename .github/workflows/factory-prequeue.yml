@@ -1,0 +1,68 @@
+name: Validate unfinished factory queues
+on:
+  push:
+    branches: ['test/factory-prequeue-combined-20261205']
+permissions:
+  contents: read
+jobs:
+  behavior:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise selection gates, native menu and cycle lifecycle
+        run: |
+          python3 src/DDraw/test/factory_prequeue_test.py
+          python3 src/DDraw/test/lab_build_cycles_test.py
+          python3 src/DDraw/test/lab_build_cycles_menu_test.py
+          python3 src/DDraw/tools/config_table.py --markdown
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: escalation, mod: ESCALATION, prequeue: 1, cycles: 1, mask: 127}
+          - {name: prequeue-only, mod: ESCALATION, prequeue: 1, cycles: 0, mask: 63}
+          - {name: cycles-only, mod: ESCALATION, prequeue: 0, cycles: 1, mask: 127}
+          - {name: both-disabled, mod: ESCALATION, prequeue: 0, cycles: 0, mask: 63}
+          - {name: prota, mod: PROTA, prequeue: 0, cycles: 0, mask: 0}
+          - {name: ota, mod: OTA, prequeue: 0, cycles: 0, mask: 0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Select independent feature gates in the mod header
+        shell: python
+        run: |
+          from pathlib import Path
+          p=Path('src/DDraw/config_${{ matrix.mod }}.h'.lower())
+          b=p.read_bytes()
+          if '${{ matrix.mod }}' == 'ESCALATION':
+              for name,value in [('FACTORY_PREQUEUE_ENABLE','${{ matrix.prequeue }}'),('LAB_BUILD_CYCLES_ENABLE','${{ matrix.cycles }}')]:
+                  old=('#define '+name+' 1').encode()
+                  assert b.count(old)==1
+                  b=b.replace(old,('#define '+name+' '+value).encode())
+              p.write_bytes(b)
+      - name: Build and verify the combined DLL
+        shell: pwsh
+        run: |
+          msbuild src/DDraw/ddraw.vcxproj /p:Configuration=ReleasePublic /p:Platform=Win32 /p:TDRAW_CONFIG=TDRAW_CONFIG_${{ matrix.mod }}
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          python src/DDraw/test/verify_player_upgrades.py src/DDraw/Public/tdraw.dll --mask ${{ matrix.mask }}
+          if ($LASTEXITCODE -ne 0) { throw 'Retained feature check failed' }
+          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert (b'[FactoryPrequeue] build=native-prequeue-v1' in b)==bool(${{ matrix.prequeue }}); assert b'diagnostic=stall-v1' not in b"
+          if ($LASTEXITCODE -ne 0) { throw 'Prequeue switch verification failed' }
+          python src/DDraw/tools/check_win7_imports.py src/DDraw/Public/tdraw.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 7 compatibility failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: factory-prequeue-${{ matrix.name }}
+          path: |
+            src/DDraw/Public/tdraw.dll
+            src/DDraw/Public/tdraw.map
+          if-no-files-found: error

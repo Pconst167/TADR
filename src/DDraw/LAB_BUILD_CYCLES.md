@@ -79,3 +79,8 @@ feature independently, checks feature markers and Windows 7 imports. In-game tes
 should cover both factions, different factories and build-menu pages, normal
 map and megamap input, pause, queue editing, restarting a match, multiplayer
 and replay playback.
+
+When `FACTORY_PREQUEUE_ENABLE` is also enabled, an owned factory can be selected
+while it is under construction. Cycle On/Off can be set in its normal menu and
+survives completion; no cycle refill runs while that factory is unfinished.
+The factory keeps its native construction order ahead of queued production.

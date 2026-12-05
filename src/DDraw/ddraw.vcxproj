@@ -455,6 +455,7 @@ if NOT "$(LocalDebuggerWorkingDirectory)" == "$(ProjectDir)" if exist "$(LocalDe
     <ClCompile Include="TenPlayerReplay.cpp" />
     <ClCompile Include="TPacket.cpp" />
     <ClCompile Include="UnitIcon.cpp" />
+    <ClCompile Include="FactoryPrequeue.cpp" />
     <ClCompile Include="LabBuildCycles.cpp" />
     <ClCompile Include="DrawnMove.cpp" />
     <ClCompile Include="MexUpgrade.cpp" />
@@ -598,6 +599,7 @@ if NOT "$(LocalDebuggerWorkingDirectory)" == "$(ProjectDir)" if exist "$(LocalDe
     <ClInclude Include="cincome.h" />
     <ClInclude Include="commanderwarp.h" />
     <ClInclude Include="ddraw.h" />
+    <ClInclude Include="FactoryPrequeue.h" />
     <ClInclude Include="LabBuildCycles.h" />
     <ClInclude Include="DrawnMove.h" />
     <ClInclude Include="DrawnMoveGeometry.h" />

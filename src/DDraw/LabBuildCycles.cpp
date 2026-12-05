@@ -3,6 +3,7 @@
 #endif
 #include "config.h"
 #include "LabBuildCycles.h"
+#include "FactoryPrequeue.h"
 
 #if LAB_BUILD_CYCLES_ENABLE
 #include "LabBuildCycleMenu.h"
@@ -110,7 +111,8 @@ namespace
         if (!type || type >= ta->UNITINFOCount || unit->UnitType != &ta->UnitDef[type]
             || unit->Owner_PlayerPtr0 != &ta->Players[local] || unit->cOwnerID != local
             || !(unit->UnitSelected & 0x10000000u) || (unit->UnitSelected & 0x4000u)
-            || !(unit->UnitSelected & 0x20000000u) || unit->Nanoframe != 0.0f
+            || !(unit->UnitSelected & 0x20000000u)
+            || (unit->Nanoframe != 0.0f && !FactoryPrequeue::CanSelect(unit))
             || static_cast<unsigned short>(unit->Health) == 0 || unit->IsUnit != 0) return false;
         const UnitDefStruct& def=*unit->UnitType;
         // Human build menus can differ from the AI CANBUILD list. The native
@@ -200,7 +202,8 @@ namespace
     {
         TAdynmemStruct* ta=RefreshState();
         unsigned slot=0;
-        if (!ta || !Lab(ta,unit,slot) || g_enabled.find(slot) == g_enabled.end()
+        if (!ta || !Lab(ta,unit,slot) || unit->Nanoframe != 0.0f
+            || g_enabled.find(slot) == g_enabled.end()
             || !order || !order->COBHandler_index || !order->BuildUnitID
             || order->BuildUnitID >= ta->UNITINFOCount || !CanAppend(unit,order)) return;
         // Native menu queue append, without click sounds. Tail merging keeps

@@ -30,6 +30,7 @@ def adapted_source():
 HARNESS = r'''
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -72,7 +73,7 @@ struct UnitOrdersStruct {
     unsigned char toUnit[8]={};NativePtr<UnitStruct> Unit_ptr;
     unsigned field_12=0;NativePtr<UnitStruct> AttackTargat;
     unsigned char toBuild[0x36-0x1a]={};unsigned BuildUnitID=0;
-    int BuildCount=0;unsigned char toNext[0x4a-0x3e]={};
+    int BuildCount=0;unsigned field_3e=0,Order_State=0,StartTime=0;
     NativePtr<UnitOrdersStruct> NextOrder;unsigned char tail[8]={};
 };
 struct UnitStruct {
@@ -128,6 +129,15 @@ void Update(){++menuUpdates;}
 bool ReadProcessMemory(void*,const void*,void*,SIZE_T,SIZE_T*);
 void* GetCurrentProcess(){return nullptr;}
 void FakeAdjustBuildCount(unsigned,UnitStruct*,int,int);
+// The production bridge owns unfinished-factory eligibility. Keep it off by
+// default so all existing completed-factory tests also cover that profile.
+bool factoryPrequeueEnabled=false;
+namespace FactoryPrequeue {
+bool CanSelect(UnitStruct* unit) {
+    return factoryPrequeueEnabled&&unit&&std::isfinite(unit->Nanoframe)
+        &&unit->Nanoframe>0.0f&&unit->Nanoframe<=1.0f;
+}
+}
 
 // PRODUCTION
 
@@ -194,6 +204,7 @@ struct Fixture {
             unit.UnitSelected=0x30000000u;unit.UnkPTR2=&script;unit.Object3do=&object;}
         units[1].UnitSelected|=UnitSelected_State;definitions[1].CANBUILD_ptr=canBuild;
         badAddress=shortReadAddress=0;throwHookNumber=0;menuCompatible=true;throwAdjust=false;
+        factoryPrequeueEnabled=false;
         LabBuildCycles::Install();
     }
     ~Fixture(){LabBuildCycles::Shutdown();currentWorld=nullptr;nodes.clear();}
@@ -216,6 +227,85 @@ struct Fixture {
 };
 
 #if LAB_BUILD_CYCLES_ENABLE
+std::vector<unsigned char> QueueImage(UnitStruct* lab){
+    std::vector<unsigned char> image;
+    for(UnitOrdersStruct* order=lab->UnitOrders;order;order=order->NextOrder){
+        const auto* bytes=reinterpret_cast<const unsigned char*>(order);
+        image.insert(image.end(),bytes,bytes+sizeof(*order));
+    }
+    return image;
+}
+
+void UnfinishedFactoryQueueAndCycle(){
+    Fixture f;auto* lab=f.Lab();lab->Nanoframe=0.75f;
+    // Native GETBUILT waits at the front of the primary list. Production
+    // batches use that same list, rather than a separate cycle template.
+    auto* getBuilt=MakeOrder(lab,0,0);getBuilt->COBHandler_index=19;
+    getBuilt->State=2;getBuilt->Order_State=0x225;getBuilt->AttackTargat=f.units+3;
+    lab->UnitOrders=getBuilt;f.Add(2,2);f.Add(3,1);
+    const auto original=QueueImage(lab);const auto before=adjustCalls;
+    bool enabled=true;
+    assert(!LabBuildCycles::SelectionState(enabled)&&!enabled);
+    assert(!LabBuildCycles::ToggleSelection());
+    factoryPrequeueEnabled=true;f.Enable();
+    for(int i=0;i<20;++i){
+        ++f.ta.GameTime;OnGameTick(f.ta.GameTime);
+        assert(LabBuildCycles::IsEnabled(lab));
+        assert(lab->Nanoframe==0.75f&&QueueImage(lab)==original);
+        assert(adjustCalls==before);
+    }
+    // Exercise the explicit completion guard with an otherwise valid active
+    // production order, even if a caller invokes that bridge prematurely.
+    auto* production=static_cast<UnitOrdersStruct*>(getBuilt->NextOrder);
+    lab->UnitOrders=production;production->State=4;production->BuildCount=0;
+    CompletedSafe(lab,production);
+    assert(adjustCalls==before&&production->BuildCount==0);
+    assert(LabBuildCycles::IsEnabled(lab));
+    production->State=0;production->BuildCount=2;lab->UnitOrders=getBuilt;
+    assert(QueueImage(lab)==original);
+
+    // Stock construction clears Nanoframe and GETBUILT's return 5 removes
+    // only that head. Model that boundary explicitly; do not fake production
+    // before it or requeue the batches from the cycle controller.
+    lab->Nanoframe=0.0f;++f.ta.GameTime;OnGameTick(f.ta.GameTime);
+    assert(LabBuildCycles::IsEnabled(lab)&&QueueImage(lab)==original);
+    lab->UnitOrders=static_cast<UnitOrdersStruct*>(getBuilt->NextOrder);
+    factoryPrequeueEnabled=false; // Completed labs do not depend on prequeue.
+    assert(LabBuildCycles::IsEnabled(lab));
+    for(unsigned i=0;i<12;++i){
+        assert(f.Complete()==(i%3==2?3u:2u));assert(f.Count()==3);
+    }
+}
+
+void UnfinishedFactoryGatesAndLifecycle(){
+    Fixture f;auto* lab=f.Lab();lab->Nanoframe=0.75f;
+    factoryPrequeueEnabled=true;f.Enable();f.Add(2,2);
+    const auto original=QueueImage(lab);const auto before=adjustCalls;
+    bool enabled=true;
+    auto rejected=[&](){
+        assert(!LabBuildCycles::SelectionState(enabled)&&!enabled);
+        assert(!LabBuildCycles::ToggleSelection()&&!LabBuildCycles::IsEnabled(lab));
+        assert(QueueImage(lab)==original&&adjustCalls==before);
+    };
+    factoryPrequeueEnabled=false;OnGameTick(++f.ta.GameTime);rejected();
+    factoryPrequeueEnabled=true;f.Enable();
+    lab->Owner_PlayerPtr0=&f.ta.Players[2];rejected();
+    lab->Owner_PlayerPtr0=&f.ta.Players[1];assert(!LabBuildCycles::IsEnabled(lab));f.Enable();
+    lab->cOwnerID=2;rejected();lab->cOwnerID=1;f.Enable();
+    lab->UnitSelected&=~0x10000000u;rejected();lab->UnitSelected|=0x10000000u;f.Enable();
+    lab->UnitSelected|=0x4000u;rejected();lab->UnitSelected&=~0x4000u;f.Enable();
+    lab->Health=0;rejected();lab->Health=100;f.Enable();
+    lab->IsUnit=1;rejected();lab->IsUnit=0;f.Enable();
+    for(float invalid:{-0.1f,1.1f,(std::numeric_limits<float>::quiet_NaN)()}){
+        lab->Nanoframe=invalid;rejected();lab->Nanoframe=0.75f;f.Enable();
+    }
+    // Losing the native slot lifetime also drops a pre-completion toggle.
+    alignas(16) unsigned char stack[32]={};std::memcpy(stack+8,&lab,sizeof(lab));
+    InlineX86StackBuffer buffer;buffer.Esp=reinterpret_cast<std::uintptr_t>(stack+4);
+    assert(InitUnitProc(&buffer)==0);assert(!LabBuildCycles::IsEnabled(lab));
+    assert(QueueImage(lab)==original&&adjustCalls==before);
+}
+
 void RotationAndLiveEditing(){
     Fixture f;f.Add(2,5);f.Add(3,1);f.Enable();
     for(unsigned i=0;i<30;++i){assert(f.Complete()==(i%6==5?3u:2u));assert(f.Count()==6);}
@@ -319,7 +409,7 @@ void RefillAllocationFailure(){
     CompletedSafe(f.Lab(),order);throwAdjust=false;
     assert(adjustCalls==before&&order->BuildCount==0&&!LabBuildCycles::IsEnabled(f.Lab()));
 }
-int main(){RotationAndLiveEditing();MidroundAndPerLabState();InvalidCompletionNeverAppends();OwnershipAndLifecycle();HooksAndCompiledGuards();RefillAllocationFailure();std::cout<<"Native lab-cycle adapter: batches, edits, off/drain, ownership, lifecycle and guarded hooks passed\n";}
+int main(){UnfinishedFactoryQueueAndCycle();UnfinishedFactoryGatesAndLifecycle();RotationAndLiveEditing();MidroundAndPerLabState();InvalidCompletionNeverAppends();OwnershipAndLifecycle();HooksAndCompiledGuards();RefillAllocationFailure();std::cout<<"Native lab-cycle adapter: unfinished queue/toggle, completion boundary, batches, edits, off/drain, ownership, lifecycle and guarded hooks passed\n";}
 #else
 int main(){
     const auto hooks=hookCreates,reads=readCalls,adjusts=adjustCalls,menus=menuInstalls;

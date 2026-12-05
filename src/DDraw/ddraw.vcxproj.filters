@@ -67,6 +67,7 @@
     <ClCompile Include="UnitIcon.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="FactoryPrequeue.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="LabBuildCycles.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="DrawnMove.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="MexUpgrade.cpp"><Filter>Source Files</Filter></ClCompile>
@@ -445,6 +446,7 @@
     <ClInclude Include="commanderwarp.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="FactoryPrequeue.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="LabBuildCycles.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="DrawnMove.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="DrawnMoveGeometry.h"><Filter>Header Files</Filter></ClInclude>
