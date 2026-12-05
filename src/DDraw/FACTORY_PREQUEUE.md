@@ -57,7 +57,13 @@ Adapter tests cover read-only eligibility, branch continuations, failed hook
 preflight/installation, disabled builds, and cycle state surviving the
 construction boundary without premature refill. Windows builds cover the
 compile-time feature combinations and retain Windows 7 import compatibility.
-These tests use mocked native bridges. Actual selection, queue persistence,
-construction timing, factory scripts and mixed-version multiplayer still need
-in-game confirmation. The separate intermittent lab-cycle stall remains under
+Adapter tests use mocked native bridges. The separate Win32 native fixture
+`test/factory_prequeue_native_test.py` executes the reviewed per-tick
+selection and build-card checks through the real hook framework. Test-only
+address relocation avoids Windows mappings at TA's retail addresses. It
+reproduces the missing-tick-hook failure, verifies selection/card acceptance
+after the fix, and checks fallback guards, registers, stack balance and
+unchanged construction fields. It does not run TA. Actual selection, queue
+persistence, construction timing, factory scripts and mixed-version
+multiplayer still need in-game confirmation. The separate intermittent lab-cycle stall remains under
 investigation; this feature does not claim to fix it.

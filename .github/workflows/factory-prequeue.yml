@@ -36,6 +36,9 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: amd64_x86
+      - name: Execute native selection and build-card regression
+        if: matrix.name == 'escalation'
+        run: python src/DDraw/test/factory_prequeue_native_test.py
       - name: Select independent feature gates in the mod header
         shell: python
         run: |
