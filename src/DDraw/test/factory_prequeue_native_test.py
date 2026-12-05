@@ -104,6 +104,12 @@ struct NativeSpan {unsigned address;const BYTE* bytes;std::size_t size;};
 const NativeSpan nativeSpans[]={
 // SPAN_TABLE
 };
+// Reserve only allocation-granularity regions containing reviewed bytes.
+// Reserving the whole 0x400000..0x600000 interval can overlap unrelated
+// loader/CRT allocations even though none of our actual sites overlap them.
+static const unsigned nativeRegionBases[]={// REGION_BASES
+};
+constexpr std::size_t nativeRegionSize=0x10000u;
 static const BYTE tickBytes[]={// TICK_BYTES
 };
 static const BYTE cardBytes[]={// CARD_BYTES
@@ -220,11 +226,48 @@ void NativeGuards(){
     {Fixture f;f.Lab()->UnitSelected&=~0x10u;CheckTick(f,false);}
 }
 
+BYTE* ReserveNativeRegion(unsigned address){
+    auto* requested=reinterpret_cast<BYTE*>(address);
+    auto* memory=static_cast<BYTE*>(VirtualAlloc(requested,nativeRegionSize,
+        MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE));
+    if(memory==requested)return memory;
+    const DWORD error=GetLastError();
+    std::fprintf(stderr,"Native fixture allocation failed: requested=%p size=0x%zx error=%lu returned=%p module=%p\n",
+        requested,nativeRegionSize,error,memory,GetModuleHandleW(nullptr));
+    // Report every occupied/free interval intersecting this one 64KB request,
+    // without changing or borrowing another allocation's memory.
+    auto* cursor=requested;
+    const auto* end=requested+nativeRegionSize;
+    while(cursor<end){
+        MEMORY_BASIC_INFORMATION info={};
+        if(!VirtualQuery(cursor,&info,sizeof(info))){
+            std::fprintf(stderr,"  VirtualQuery(%p) failed: error=%lu\n",cursor,GetLastError());
+            break;
+        }
+        std::fprintf(stderr,"  range=%p+0x%zx allocation=%p state=0x%lx type=0x%lx protect=0x%lx\n",
+            info.BaseAddress,static_cast<std::size_t>(info.RegionSize),info.AllocationBase,
+            info.State,info.Type,info.Protect);
+        auto* next=static_cast<BYTE*>(info.BaseAddress)+info.RegionSize;
+        if(next<=cursor)break;
+        cursor=next;
+    }
+    std::fflush(stderr);
+    if(memory)assert(VirtualFree(memory,0,MEM_RELEASE));
+    return nullptr;
+}
+
 int __cdecl main(){
-    auto* memory=static_cast<BYTE*>(VirtualAlloc(reinterpret_cast<void*>(0x00400000u),
-        0x200000,MEM_RESERVE|MEM_COMMIT,PAGE_EXECUTE_READWRITE));
-    assert(memory==reinterpret_cast<BYTE*>(0x00400000u));
-    std::memset(memory,0xcc,0x200000);
+    BYTE* regions[std::size(nativeRegionBases)]={};
+    unsigned reserved=0;
+    for(unsigned address:nativeRegionBases){
+        auto* memory=ReserveNativeRegion(address);
+        if(!memory){
+            for(unsigned i=0;i<reserved;++i)assert(VirtualFree(regions[i],0,MEM_RELEASE));
+            return 1; // Fail the check; never skip native execution on collision.
+        }
+        regions[reserved++]=memory;
+        std::memset(memory,0xcc,nativeRegionSize);
+    }
     for(const auto& span:nativeSpans)std::memcpy(reinterpret_cast<void*>(span.address),span.bytes,span.size);
     // The only test changes to retail flow are RET endpoints and card result
     // markers, after the literal reviewed instructions under test.
@@ -257,7 +300,7 @@ int __cdecl main(){
         for(const auto& span:nativeSpans)
             assert(std::memcmp(reinterpret_cast<void*>(span.address),span.bytes,span.size)==0);
     }
-    assert(VirtualFree(memory,0,MEM_RELEASE));
+    for(auto* memory:regions)assert(VirtualFree(memory,0,MEM_RELEASE));
     std::puts("Native Win32 factory prequeue: real hooks, tick/card acceptance, fallback guards, stack/registers, x87 balance and unchanged Nano passed");
 }
 '''
@@ -282,6 +325,13 @@ def emit(folder):
     source = HARNESS.replace('// PRODUCTION', adapted_production())
     source = source.replace('// SPAN_ARRAYS', '\n'.join(arrays))
     source = source.replace('// SPAN_TABLE', '\n'.join(table))
+    ranges = [(address, len(bytes.fromhex(encoded))) for address, encoded in SPANS]
+    ranges.extend(((TICK_ADDRESS, len(TICK)), (CARD_ADDRESS, len(CARD)),
+                   (0x0041ABEB, 6), (0x0041AC73, 3)))
+    regions = sorted({point & ~0xffff for address, size in ranges
+                      for point in (address, address + size - 1)})
+    assert regions == [0x00410000, 0x00480000, 0x004f0000]
+    source = source.replace('// REGION_BASES', ','.join(f'0x{base:08x}u' for base in regions))
     source = source.replace('// TICK_BYTES', byte_array(TICK))
     source = source.replace('// CARD_BYTES', byte_array(CARD))
     cpp = folder / 'factory-prequeue-native.cpp'
