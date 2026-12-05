@@ -1,0 +1,58 @@
+name: Build clean ESC with mex snapping
+on:
+  push:
+    branches: ['build/esc-mex-snap-only-20261205']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Verify clean upstream source and adjustable snapping settings
+        shell: python
+        run: |
+          from pathlib import Path
+          import subprocess
+          base = '749811f795b3ae2362ebee676614120bf3448bbd'
+          header = 'src/DDraw/config_escalation.h'
+          changed = subprocess.check_output(['git', 'diff', '--name-only', base, 'HEAD'], text=True).splitlines()
+          assert set(changed) == {header, '.github/workflows/esc-mex-snap-only.yml'}, changed
+          original = subprocess.check_output(['git', 'show', base + ':' + header])
+          expected = original.replace(b'#define DEFAULT_MEX_SNAP_RADIUS 0', b'#define DEFAULT_MEX_SNAP_RADIUS 3').replace(b'#define MAX_MEX_SNAP_RADIUS 0', b'#define MAX_MEX_SNAP_RADIUS 3')
+          assert Path(header).read_bytes() == expected
+          Path('snap-profile.cpp').write_text('#include "config.h"\n#if !defined(TDRAW_CONFIG_ESCALATION) || defined(TDRAW_CONFIG_PROTA)\n#error Wrong mod profile\n#endif\nstatic_assert(TA_HOOK_ENABLE == 1, "TA hook required");\nstatic_assert(DEFAULT_MEX_SNAP_RADIUS == 3 && MAX_MEX_SNAP_RADIUS == 3, "Expected adjustable 0-3 snapping");\n')
+          subprocess.run(['cl', '/nologo', '/c', '/DTDRAW_CONFIG_ESCALATION', '/Isrc/DDraw', 'snap-profile.cpp'], check=True)
+      - name: Build the Escalation DLL
+        shell: pwsh
+        run: |
+          msbuild src/DDraw/ddraw.vcxproj /p:Configuration=ReleasePublic /p:Platform=Win32 /p:TDRAW_CONFIG=TDRAW_CONFIG_ESCALATION
+          if ($LASTEXITCODE -ne 0) { throw 'Escalation build failed' }
+          python src/DDraw/tools/check_win7_imports.py src/DDraw/Public/tdraw.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 7 import check failed' }
+      - name: Verify excluded custom updates and prepare the DLL
+        shell: python
+        run: |
+          from pathlib import Path
+          import hashlib, json, shutil, subprocess
+          dll = Path('src/DDraw/Public/tdraw.dll').read_bytes()
+          assert dll[:2] == b'MZ'
+          for marker in (b'[DrawnMove]', b'[MexUpgrade]', b'[BuildRectangle]', b'[QueuePrepend]', b'[AlliedCursors]', b'[UnitStatsPanel]', b'[LabBuildCycles]', b'[ShootAllHotkey]', b'[MoveOrderFeedback]', b'[MainMapRadar]', b'[MultiBuild]'):
+              assert marker not in dll, marker
+          folder = Path('esc-mex-snap-only')
+          folder.mkdir()
+          (folder / 'TAESC.dll').write_bytes(dll)
+          shutil.copy2('src/DDraw/Public/tdraw.map', folder / 'tdraw.map')
+          manifest = {'base': '749811f795b3ae2362ebee676614120bf3448bbd', 'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(), 'profile': 'TDRAW_CONFIG_ESCALATION', 'default_mex_snap_radius': 3, 'max_mex_snap_radius': 3, 'custom_updates_included': False, 'sha256': hashlib.sha256(dll).hexdigest()}
+          (folder / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esc-mex-snap-only
+          path: esc-mex-snap-only/*
+          if-no-files-found: error
