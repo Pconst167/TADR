@@ -46,7 +46,10 @@ static unsigned birthAction=0;
 static void* birthEntry=reinterpret_cast<void*>(0x204029a5u);
 
 __declspec(naked) void __cdecl BirthReturn(){
-    __asm { popad ret }
+    __asm {
+        popad
+        ret
+    }
 }
 __declspec(naked) void __cdecl RunBirth(){
     __asm {

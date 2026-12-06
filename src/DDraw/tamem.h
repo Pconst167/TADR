@@ -1075,7 +1075,10 @@ struct UnitStruct {
   // 0x82: sort-grid bucket this unit is linked into (Ghidra: View_dw0, a placeholder name).
   // "pSortBucket == OffMapBucket_p" is the engine's own "unit is outside the map" test.
   SortGridBucket *pSortBucket;
-  char data15[4];
+  union {
+    UnitStruct *TransporterUnit_p; // 0x86: native carrier or producing factory
+    char data15[4];                // legacy alias
+  };
   int Unknow_Order;//
   // 0x8E: next unit in the same bucket (Ghidra: PriorUnit_p is a misnomer -- forward link).
   UnitStruct *pNextUnitInSortBucket;

@@ -81,6 +81,7 @@ REMOVE_ORDER = bytes.fromhex('''
 
 EXTRA = r'''
 #include <cstdlib>
+#include <cstdio>
 #include <algorithm>
 
 #pragma pack(push,1)
@@ -103,6 +104,7 @@ static const char* orderNames[]={nullptr,"GetBuilt","BuildingBuild","Standing_Mo
 unsigned Action(const char* name){
     for(unsigned i=1;i<std::size(orderNames);++i)
         if(std::strcmp(orderNames[i],name)==0)return i;
+    std::fprintf(stderr,"Unknown fixture action name: %s\n",name?name:"<null>");
     assert(false);return 0;
 }
 unsigned NativeFlags(unsigned action){
@@ -118,7 +120,9 @@ unsigned NativeFlags(unsigned action){
     case 10:return 0x100800; // Reclaim, template 4FC8C3
     case 11:return 0x100508; // MobileBuild, template 4FC82D
     case 12:return 0;
-    default:assert(false);return 0;
+    default:
+        std::fprintf(stderr,"Unknown native constructor action: 0x%08x\n",action);
+        assert(false);return 0;
     }
 }
 void* __cdecl AllocateOrder(std::size_t size){
@@ -129,7 +133,9 @@ void __cdecl FreeOrder(void* p){
     const auto i=std::find(ownedOrders.begin(),ownedOrders.end(),p);
     assert(i!=ownedOrders.end());ownedOrders.erase(i);std::free(p);
 }
-RawOrder* __fastcall ConstructOrder(RawOrder* self,void*,unsigned action,
+// The real 43A0C0 reads its action argument as BYTE. Native completion passes
+// a byte-valued scratch slot whose upper DWORD bytes are unspecified.
+RawOrder* __fastcall ConstructOrder(RawOrder* self,void*,BYTE action,
         UnitStruct* target,const void* position,DWORD p1,DWORD p2,DWORD p3){
     self->action=static_cast<BYTE>(action);self->target=target;self->self=self;
     if(position)std::memcpy(self->position,position,sizeof(self->position));
@@ -145,7 +151,10 @@ BYTE* __fastcall Lookup(BYTE* result,void*,const char* name){
     const auto p=reinterpret_cast<std::uintptr_t>(name);
     if(p==0x005010a4u)*result=static_cast<BYTE>(Action("Move"));
     else if(p==0x0050109cu)*result=static_cast<BYTE>(Action("Patrol"));
-    else {assert(p==0x00501358u);*result=static_cast<BYTE>(Action("Stop"));}
+    else {
+        if(p!=0x00501358u)std::fprintf(stderr,"Unknown native action-name pointer: 0x%08x\n",unsigned(p));
+        assert(p==0x00501358u);*result=static_cast<BYTE>(Action("Stop"));
+    }
     return result;
 }
 BYTE* __stdcall TypeToAction(unsigned* result,unsigned type,UnitStruct*,UnitStruct*,void*){
@@ -220,6 +229,11 @@ struct OrdersFixture {
 };
 void NativeOrdersAndCompletion(){
     FactoryPrequeue::Install();assert(g_installed);Flush();
+    {
+        OrdersFixture f; DWORD position[3]={0x100000,0,0x200000};
+        reinterpret_cast<Insert>(0x2043adc0u)(0xa5a50000u|Action("Move"),1,f.Child(),nullptr,position,0,0);
+        assert(Queue(f.Child())==std::vector<unsigned>({1,Action("Move")}));
+    }
     const char* actions[]={"Move","Patrol","Guard","Attack","Repair","Reclaim","Build","Stop"};
     for(const char* action:actions){
         OrdersFixture f;auto* child=f.Child();auto* barrier=Head(child);
