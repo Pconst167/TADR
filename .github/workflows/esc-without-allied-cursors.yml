@@ -1,0 +1,34 @@
+name: Build ESC without allied cursors
+on:
+  push:
+    branches: ['build/esc-no-allied-cursors-20261206']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Build ESC with allied cursors disabled
+        shell: pwsh
+        run: |
+          msbuild src/DDraw/ddraw.vcxproj /p:Configuration=ReleasePublic /p:Platform=Win32 /p:TDRAW_CONFIG=TDRAW_CONFIG_ESCALATION
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          python src/DDraw/test/verify_player_upgrades.py src/DDraw/Public/tdraw.dll --mask 111
+          if ($LASTEXITCODE -ne 0) { throw 'Feature selection check failed' }
+          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert b'[FactoryPrequeue] build=native-prequeue-v6' in b; assert b'[ShootAllHotkey] build=alt-p-v2' in b; assert b'diagnostic=stall-v1' not in b"
+          if ($LASTEXITCODE -ne 0) { throw 'Retained feature verification failed' }
+          python src/DDraw/tools/check_win7_imports.py src/DDraw/Public/tdraw.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 7 compatibility failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esc-no-allied-cursors
+          path: |
+            src/DDraw/Public/tdraw.dll
+            src/DDraw/Public/tdraw.map
+          if-no-files-found: error

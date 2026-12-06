@@ -7,7 +7,7 @@
 #define MEX_UPGRADE_ENABLE 1
 #define GRID_BUILDING_ENABLE 1
 #define PREPEND_ORDERS_ENABLE 1
-#define ALLIED_CURSORS_ENABLE 1
+#define ALLIED_CURSORS_ENABLE 0
 #define UNIT_STATS_PANEL_ENABLE 1
 #define LAB_BUILD_CYCLES_ENABLE 1
 // Native +shootall toggle (default Alt+P).
