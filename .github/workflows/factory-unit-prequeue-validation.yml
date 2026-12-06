@@ -1,0 +1,90 @@
+name: Validate unfinished factory and unit orders
+on:
+  push:
+    branches: ['ci/factory-unit-prequeue-20261206']
+permissions:
+  contents: read
+jobs:
+  behavior:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise eligibility, branch routing and rollback
+        run: |
+          python3 src/DDraw/test/factory_prequeue_test.py
+          python3 src/DDraw/test/factory_prequeue_selection_test.py
+          python3 src/DDraw/tools/config_table.py --markdown
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: escalation-enabled, mod: ESCALATION, enabled: 1}
+          - {name: escalation-disabled, mod: ESCALATION, enabled: 0}
+          - {name: prota-disabled, mod: PROTA, enabled: 0}
+          - {name: ota-disabled, mod: OTA, enabled: 0}
+          - {name: bta-disabled, mod: BTA, enabled: 0}
+          - {name: mayhem-disabled, mod: MAYHEM, enabled: 0}
+          - {name: twilight-disabled, mod: TWILIGHT, enabled: 0}
+          - {name: tazero-disabled, mod: TAZERO, enabled: 0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Select the independent feature gate
+        shell: python
+        run: |
+          from pathlib import Path
+          p=Path('src/DDraw/config_${{ matrix.mod }}.h'.lower())
+          b=p.read_bytes()
+          old=b'#define FACTORY_PREQUEUE_ENABLE 1'
+          if '${{ matrix.mod }}' == 'ESCALATION':
+              assert b.count(old)==1
+              p.write_bytes(b.replace(old,b'#define FACTORY_PREQUEUE_ENABLE ${{ matrix.enabled }}'))
+          else:
+              assert b'#define FACTORY_PREQUEUE_ENABLE 0' in b
+      - name: Build and verify standalone DLL
+        shell: pwsh
+        run: |
+          msbuild src/DDraw/ddraw.vcxproj /p:Configuration=ReleasePublic /p:Platform=Win32 /p:TDRAW_CONFIG=TDRAW_CONFIG_${{ matrix.mod }}
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert (b'[FactoryPrequeue] build=native-prequeue-v4' in b)==bool(${{ matrix.enabled }})"
+          if ($LASTEXITCODE -ne 0) { throw 'Feature switch verification failed' }
+          python src/DDraw/tools/check_win7_imports.py src/DDraw/Public/tdraw.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 7 compatibility failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: factory-prequeue-standalone-${{ matrix.name }}
+          path: |
+            src/DDraw/Public/tdraw.dll
+            src/DDraw/Public/tdraw.map
+          if-no-files-found: error
+  native:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [selection, orders, settings]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Execute native fixture
+        shell: pwsh
+        run: |
+          $script = switch ('${{ matrix.fixture }}') {
+            'selection' { 'factory_prequeue_native_test.py' }
+            'orders' { 'factory_prequeue_orders_native_test.py' }
+            'settings' { 'factory_prequeue_settings_native_test.py' }
+          }
+          python "src/DDraw/test/$script"
+          if ($LASTEXITCODE -ne 0) { throw 'Native fixture failed' }
