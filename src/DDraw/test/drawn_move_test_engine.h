@@ -45,6 +45,8 @@ struct UnitStruct {
     float Nanoframe=0;
     unsigned short XPos=100,YPos=100;
 };
+static UnitStruct* factoryProductUnit=nullptr;
+namespace FactoryPrequeue { inline bool IsFactoryProduct(UnitStruct* unit, bool = false) { return unit==factoryProductUnit; } }
 struct PlayerInfo { unsigned PropertyMask=0; };
 struct PlayerStruct {
     struct PlayerInfo* PlayerInfo=nullptr;

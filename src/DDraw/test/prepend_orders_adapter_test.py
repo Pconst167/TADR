@@ -92,6 +92,10 @@ struct UnitStruct {
     float Nanoframe=0;
     UnitOrdersStruct* UnitOrders=nullptr;
 };
+static UnitStruct* factoryProductUnit=nullptr;
+namespace FactoryPrequeue {
+    bool IsFactoryProduct(UnitStruct* unit, bool = false) { return unit==factoryProductUnit; }
+}
 struct UnitOrdersStruct {
     unsigned char COBHandler_index=0, State=0;
     UnitStruct* Unit_ptr=nullptr;
@@ -310,6 +314,7 @@ static void Reset() {
     assert(context==nullptr && !requested && !mutating);
     hooks.clear(); installed=false; enabled=true; modifier=0; modifierMask=3; successLogs=failureLogs=0;
 #endif
+    factoryProductUnit=nullptr;
     CodeFixture(); shared=Shared{}; configuration=Config{}; MyConfig=&configuration;
     PrependOrders::SetInputHooksReady(true); // Model the guarded native input installation.
     pressedKeys={VK_CONTROL,VK_SHIFT}; warnings=insertedLogs=inputDisabledLogs=0; failAction=0;
@@ -738,6 +743,45 @@ static void TestBuildResumptionAndRotation() {
         }
     }
 }
+static void TestFactoryProductPreservesConstruction() {
+    Reset(); Scenario world; PrependOrders::Install();
+    auto* construction=world.Order(ordertype::LOAD,10,0x225u);
+    auto* tail=world.Order(ordertype::PATROL,20);
+    construction->NextOrder=tail; world.actor().UnitOrders=construction;
+    world.actor().Nanoframe=0.5f; factoryProductUnit=&world.actor();
+    world.ResetCounts();
+    {
+        PrependOrders::Batch batch(true);
+        Dispatch(world.actor(),ordertype::MOVE);
+        Dispatch(world.actor(),ordertype::BUILD);
+        Dispatch(world.actor(),ordertype::STOP);
+    }
+    assert(world.actor().UnitOrders==construction && construction->NextOrder==tail);
+    assert(construction->Order_State==0x225u && world.actor().Nanoframe==0.5f);
+    assert(allocationCalls==0 && removed==0 && constructorCalls==0 && destroyed==0);
+#if FACTORY_PREQUEUE_ENABLE
+    assert(warnings==0 && sent.size()==3);
+    assert(sent[0].action==Action(ordertype::MOVE) && sent[1].action==Action(ordertype::BUILD)
+        && sent[2].action==Action(ordertype::STOP));
+    for (const auto& command:sent) {
+        assert(command.shift==1 && command.unit==&world.actor() && command.target==nullptr);
+        assert(command.position.X==900 && command.position.Y==700 && command.p1==71 && command.p2==72);
+    }
+    // A qualifying product never bypasses normal ownership, spectator or target guards.
+    world.ResetCounts(); warnings=0;
+    {
+        PrependOrders::Batch batch(true);
+        world.actor().Owner_PlayerPtr0=&world.state.Players[1]; Dispatch(world.actor());
+        world.actor().Owner_PlayerPtr0=&world.state.Players[0];
+        world.units[7].UnitID=0; Dispatch(world.actor(),ordertype::ATTACK,0,&world.units[7]);
+        world.units[7].UnitID=8;
+        world.information[0].PropertyMask=WATCH; Dispatch(world.actor());
+    }
+    assert(sent.empty() && warnings==1 && removed==0 && allocationCalls==0);
+#else
+    assert(sent.empty() && warnings==1);
+#endif
+}
 static void TestRefusalAndStaleIdentity() {
     for (int failure=0;failure<14;++failure) {
         Reset(); Scenario world; PrependOrders::Install();
@@ -813,7 +857,7 @@ int main() {
     TestDeferredBlocksAndIndependentClicks(); TestDeferredMexAndMarginInterceptorsRemainActive();
     TestNativeByteActionABI(); TestActionClassificationCannotEditDestinations();
     TestMoveAndBatchOrder(); TestKnownUserBitFourCanResumeFresh();
-    TestBuildResumptionAndRotation(); TestRefusalAndStaleIdentity();
+    TestBuildResumptionAndRotation(); TestRefusalAndStaleIdentity(); TestFactoryProductPreservesConstruction();
     TestNativeFailurePreservesQueue(); TestFailedBatchCannotQueueItsTail();
     std::cout << "Production prepend adapter, ownership, Ctrl+Shift and native bridges passed\n";
 #else
@@ -878,11 +922,11 @@ def main():
         root = Path(temporary)
         cpp = root / 'adapter.cpp'
         cpp.write_text(prepare_source())
-        for enabled, mex in ((0,0),(1,0),(1,1)):
-            binary = root / ('adapter_' + str(enabled) + '_' + str(mex))
+        for enabled, mex, factory in ((0,0,0),(1,0,0),(1,1,0),(1,0,1),(1,1,1)):
+            binary = root / ('adapter_' + str(enabled) + '_' + str(mex) + '_' + str(factory))
             subprocess.run(compiler + ['-std=c++17', '-Wall', '-Wextra', '-Werror',
                 '-Wno-unused-function', '-Wno-unused-variable', '-fsanitize=address,undefined', '-g',
-                '-fno-omit-frame-pointer', '-DPREPEND_ORDERS_ENABLE=' + str(enabled), '-DMEX_UPGRADE_ENABLE=' + str(mex),
+                '-fno-omit-frame-pointer', '-DPREPEND_ORDERS_ENABLE=' + str(enabled), '-DMEX_UPGRADE_ENABLE=' + str(mex), '-DFACTORY_PREQUEUE_ENABLE=' + str(factory),
                 '-I', str(DDRAW), str(cpp), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True, env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
 

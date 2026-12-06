@@ -1,5 +1,8 @@
 #include "config.h"
 #include "MexUpgrade.h"
+#if FACTORY_PREQUEUE_ENABLE
+#include "FactoryPrequeue.h"
+#endif
 #if PREPEND_ORDERS_ENABLE
 #include "PrependOrders.h"
 #endif
@@ -377,7 +380,11 @@ namespace
             || owner.UnitsAry_End > ta->EndOfUnitsArray_p || owner.UnitsAry_End < owner.Units)
             return nullptr;
         auto* constructor = SingleSelectedUnit(owner);
-        if (!constructor || !constructor->IsUnit || constructor->Nanoframe != 0.0f
+        if (!constructor || !constructor->IsUnit || (constructor->Nanoframe != 0.0f
+#if FACTORY_PREQUEUE_ENABLE
+            && !FactoryPrequeue::IsFactoryProduct(constructor)
+#endif
+            )
             || !(constructor->UnitType->UnitTypeMask_0 & builder) || constructor->UnitType->bmcode == 0)
             return nullptr;
         const unsigned slot = static_cast<unsigned short>(constructor->UnitInGameIndex);

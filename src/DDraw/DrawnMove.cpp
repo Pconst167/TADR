@@ -1,6 +1,9 @@
 #include "config.h"
 #include "oddraw.h"
 #include "DrawnMove.h"
+#if FACTORY_PREQUEUE_ENABLE
+#include "FactoryPrequeue.h"
+#endif
 #if PREPEND_ORDERS_ENABLE
 #include "PrependOrders.h"
 #endif
@@ -70,7 +73,11 @@ namespace
     bool SelectedMobile(UnitStruct* u, PlayerStruct* owner) {
         return u->UnitID && u->Owner_PlayerPtr0 == owner && u->UnitType
             && (u->UnitSelected & UnitSelected_State) && (u->UnitSelected & 0x10000000)
-            && !(u->UnitSelected & 0x4000) && u->Nanoframe == 0.0f
+            && !(u->UnitSelected & 0x4000) && (u->Nanoframe == 0.0f
+#if FACTORY_PREQUEUE_ENABLE
+                || FactoryPrequeue::IsFactoryProduct(u)
+#endif
+                )
             && (u->UnitType->UnitTypeMask_0 & canmove) && u->UnitType->bmcode != 0;
     }
     bool ValidGesture(TAdynmemStruct* ta) {

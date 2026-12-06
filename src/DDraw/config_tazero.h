@@ -206,5 +206,5 @@
 // Recycle destroyed unit IDs into the owning player's UnitIdFreeList (cOwnerID +0xFF); see TABugFix.cpp.
 #define UNIT_ID_RECYCLE_OWNER_FIX 1
 
-// Select unfinished factories and queue production before construction completes.
+// Select unfinished factories/products and queue orders during construction.
 #define FACTORY_PREQUEUE_ENABLE 0

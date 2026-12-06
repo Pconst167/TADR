@@ -1,5 +1,8 @@
 #include "config.h"
 #include "PrependOrders.h"
+#if FACTORY_PREQUEUE_ENABLE
+#include "FactoryPrequeue.h"
+#endif
 #if PREPEND_ORDERS_ENABLE
 #include "oddraw.h"
 #include "tamem.h"
@@ -65,7 +68,11 @@ namespace
             && InBank(unit, ta->BeginUnitsArray_p, ta->EndOfUnitsArray_p)
             && unit->UnitID && unit->UnitType
             && unit->Owner_PlayerPtr0 == owner && (unit->UnitSelected & 0x10000000u)
-            && !(unit->UnitSelected & 0x4000u) && unit->Nanoframe == 0.0f;
+            && !(unit->UnitSelected & 0x4000u) && (unit->Nanoframe == 0.0f
+#if FACTORY_PREQUEUE_ENABLE
+                || FactoryPrequeue::IsFactoryProduct(unit)
+#endif
+                );
     }
 
     bool LiveTarget(TAdynmemStruct* ta, UnitStruct* unit)
@@ -374,6 +381,16 @@ namespace PrependOrders
         if (mutating || !context || context->world != ta || !Playable(ta)
             || context->player != ta->LocalHumanPlayer_PlayerID || !LiveOwned(ta, unit)
             || !LiveTarget(ta, target)) { Warn("invalid command context"); return; }
+
+#if FACTORY_PREQUEUE_ENABLE
+        if (FactoryPrequeue::IsFactoryProduct(unit))
+        {
+            // Construction is a protected native order. Queue this command
+            // after GetBuilt instead of suspending or removing that barrier.
+            NativeSend(action, 1, unit, target, position, param1, param2);
+            return;
+        }
+#endif
 
         Entry* entry = nullptr;
         for (Entry& existing : context->entries)
