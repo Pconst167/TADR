@@ -301,6 +301,13 @@ namespace
                 }
                 else
                 {
+                    // Foreign/unknown occupants retain the native yard mask.
+                    // TestGridSpot applies its current-sight rule before using
+                    // occupancy; inspecting them here would expose fogged units.
+                    if (!ta.BeginUnitsArray_p || !ta.EndOfUnitsArray_p
+                        || ta.EndOfUnitsArray_p < ta.BeginUnitsArray_p
+                        || occupant > static_cast<size_t>(ta.EndOfUnitsArray_p - ta.BeginUnitsArray_p)
+                        || ta.BeginUnitsArray_p[occupant].Owner_PlayerPtr0 != &owner) continue;
                     if (EvacuatesForBuild(ta, owner, occupant, tileX, tileY))
                     {
                         // Match normal construction under movable own units.
@@ -437,6 +444,8 @@ namespace
     bool FootprintHasBlockingBuilding(const TAdynmemStruct& ta, const PlayerStruct& owner,
         const UnitDefStruct& definition, int left, int top)
     {
+        if (!ta.FeatureMap || !ta.BeginUnitsArray_p || !ta.EndOfUnitsArray_p
+            || ta.EndOfUnitsArray_p < ta.BeginUnitsArray_p) return false;
         if (definition.FootX <= 0 || definition.FootY <= 0
             || definition.FootX > kMaxUpgradeFootprint || definition.FootY > kMaxUpgradeFootprint
             || left < 0 || top < 0 || left + definition.FootX > ta.FeatureMapSizeX
@@ -446,9 +455,12 @@ namespace
             {
                 const unsigned slot = ta.FeatureMap[y * ta.FeatureMapSizeX + x].occupyingUnitNumber;
                 if (!slot) continue;
-                if (slot > static_cast<size_t>(ta.EndOfUnitsArray_p - ta.BeginUnitsArray_p)) return true;
-                if (EvacuatesForBuild(ta, owner, slot, x, y)) continue;
+                // Only our own buildings are unconditionally known. Native
+                // TestGridSpot decides other players' occupancy using sight.
+                if (slot > static_cast<size_t>(ta.EndOfUnitsArray_p - ta.BeginUnitsArray_p)) continue;
                 const auto& unit = ta.BeginUnitsArray_p[slot];
+                if (unit.Owner_PlayerPtr0 != &owner) continue;
+                if (EvacuatesForBuild(ta, owner, slot, x, y)) continue;
                 if (!unit.UnitType) return true;
                 if (unit.UnitType->bmcode != 0) continue;
                 if (!LiveOwned(unit, owner) || unit.Nanoframe != 0.0f
@@ -695,8 +707,9 @@ bool PrependingUpgrade()
     }
 
     bool CancelPreparedAtPosition(TAdynmemStruct& ta, UnitStruct& constructor, int type,
-        const Position_Dword& position)
+        const Position_Dword& position, bool* blocked = nullptr)
     {
+        if (blocked) *blocked = false;
         RefreshUpgradeBatches(ta);
         for (auto it = upgradeBatches.begin(); it != upgradeBatches.end(); ++it)
         {
@@ -704,6 +717,31 @@ bool PrependingUpgrade()
             auto* build = FindOwnedOrder(constructor, it->orders.back());
             if (!build || build->BuildUnitID != static_cast<unsigned>(type)
                 || build->Pos.X != position.X || build->Pos.Y != position.Y) continue;
+            // A foreign building may have appeared since the group was queued.
+            // Apply the same native sight/yard probe before cancelling: red
+            // placement clicks must leave the complete group untouched. Slot
+            // zero masks no anchor, so this also works after the old mex is gone
+            // while retaining normal own-mobile move-aside handling.
+            const auto& definition = ta.UnitDef[type];
+            const int x = static_cast<int>(position.X) - definition.FootX * 8;
+            const int y = static_cast<int>(position.Y) - definition.FootY * 8;
+            UnitStruct noAnchor = {};
+            Position_Dword checked = position;
+            unsigned blocker = 0;
+            std::vector<UnitStruct*> clearance;
+            bool valid = false;
+            if (x >= 0 && y >= 0 && x % 16 == 0 && y % 16 == 0)
+                try
+                {
+                    valid = CheckReplacementTile(ta, *constructor.Owner_PlayerPtr0, noAnchor, 0,
+                        definition, x / 16, y / 16, checked, blocker, constructor, clearance);
+                }
+                catch (...) { valid = false; }
+            if (!valid)
+            {
+                if (blocked) *blocked = true;
+                return false;
+            }
             RemoveOwnedOrders(constructor, it->orders);
             upgradeBatches.erase(it);
             return true;
@@ -854,8 +892,10 @@ bool PrependingUpgrade()
         constexpr int maximumSide = kMaxUpgradeFootprint * 3 + 2;
         if (width <= 0 || height <= 0 || width > maximumSide || height > maximumSide) return;
 
-        // Include actual neighbours outside the replacement footprint. A local
+        // Include owned neighbours outside the replacement footprint. A local
         // group's leftmost mex can still be in the middle of a larger pack.
+        // Other players' occupancy must not influence our emitted order through
+        // fog. Native placement and pathfinding decide those obstacles later.
         const size_t area = static_cast<size_t>(width) * height;
         std::vector<int> cells(area, 0);
         for (int y = top; y < bottom; ++y)
@@ -864,7 +904,8 @@ bool PrependingUpgrade()
                 const unsigned slot = ta.FeatureMap[static_cast<size_t>(y) * ta.FeatureMapSizeX + x].occupyingUnitNumber;
                 if (!slot) continue;
                 const bool valid = slot <= static_cast<size_t>(ta.EndOfUnitsArray_p - ta.BeginUnitsArray_p);
-                if (!valid || (&ta.BeginUnitsArray_p[slot] != &constructor && !ta.BeginUnitsArray_p[slot].IsUnit))
+                if (valid && ta.BeginUnitsArray_p[slot].Owner_PlayerPtr0 == constructor.Owner_PlayerPtr0
+                    && &ta.BeginUnitsArray_p[slot] != &constructor && !ta.BeginUnitsArray_p[slot].IsUnit)
                     cells[static_cast<size_t>(y - top) * width + x - left] = -1;
             }
         const auto fillTarget = [&](size_t i, int value) {
@@ -958,12 +999,10 @@ bool PrependingUpgrade()
                     != upgrade.clearance.begin() + i) return false;
         }
         unsigned scanned = 0;
-        for (auto* order = constructor.UnitOrders; order; order = order->NextOrder)
+        const UnitOrdersStruct* preceding = nullptr;
+        for (auto* order = constructor.UnitOrders; order; preceding = order, order = order->NextOrder)
         {
             if (++scanned >= kMaxOrders) return false;
-            if (shift && order->COBHandler_index == build
-                && std::abs(static_cast<int>(order->Pos.X) - buildPos.X) <= 16
-                && std::abs(static_cast<int>(order->Pos.Y) - buildPos.Y) <= 16) return true;
             // Prepend's idle fallback uses native Shift-toggle semantics. Refuse
             // an ambiguous shared target rather than remove a previous order.
             if (PrependingUpgrade()
@@ -974,6 +1013,16 @@ bool PrependingUpgrade()
                     || (order->COBHandler_index == build
                         && std::abs(static_cast<int>(order->Pos.X) - buildPos.X) <= 16
                         && std::abs(static_cast<int>(order->Pos.Y) - buildPos.Y) <= 16))) return true;
+            // Only an exact protected replacement group can be ambiguous
+            // after save/load. Ordinary manual builds remain independent.
+            if (shift && order->COBHandler_index == build
+                && order->BuildUnitID == static_cast<unsigned>(type)
+                && SameOrderPosition(order->Pos, buildPos)
+                && MexUpgrade::IsQueuedBuild(&ta, &constructor, preceding))
+            {
+                IDDrawSurface::OutptTxt("[MexUpgrade] exact protected replacement already queued; use Stop to reissue a restored group");
+                return true;
+            }
         }
         const size_t count = upgrade.clearance.size() + 2;
         size_t recorded = 0;
@@ -1058,6 +1107,9 @@ bool PrependingUpgrade()
         }
         if (!complete)
         {
+            // Remove only this request's new orders. A non-Shift Send may
+            // already have destroyed the previous native queue; its internal
+            // execution state cannot safely be restored from these identities.
             RemoveOwnedOrders(constructor, batch.orders);
             IDDrawSurface::OutptTxt("[MexUpgrade] rejected incomplete clearance/build batch");
             return true;
@@ -1084,7 +1136,7 @@ bool MexUpgrade::Configured()
     if (!MyConfig) return false;
     static const bool enabled = [] {
         const bool active = MyConfig->GetIniBool("MexUpgrade", TRUE) != FALSE;
-        if (active) IDDrawSurface::OutptTxt("[MexUpgrade] build=edge-first-v3");
+        if (active) IDDrawSurface::OutptTxt("[MexUpgrade] build=native-occupancy-v4");
         return active;
     }();
     return enabled;
@@ -1240,19 +1292,39 @@ bool MexUpgrade::TryPreparedBuild(TAdynmemStruct* ta, unsigned keys, bool* appli
         ;
     // Cancellation remains exact even after the old mex has disappeared.
     // Never let native Shift toggle just the BUILD from a tracked group.
-    if (shift && CancelPreparedAtPosition(*ta, *constructor, type, position))
+    bool blockedCancellation = false;
+    if (shift && CancelPreparedAtPosition(*ta, *constructor, type, position, &blockedCancellation))
     {
         if (applied) *applied = true;
         return true;
     }
+    if (blockedCancellation) return true;
     Upgrade upgrade = {};
     if (!FindPreparedUpgrade(*ta, *constructor, left, top, upgrade)) return false;
     const auto actions = UpgradeActions(*constructor);
     if (!actions.reclaim || !actions.build) return true;
-    if (shift && CancelUpgrade(*ta, upgrade, actions))
+    if (shift)
     {
-        if (applied) *applied = true;
-        return true;
+        // Restored/native pairs have no tracked-group record. Their Shift
+        // cancellation must also obey the current native occupancy decision,
+        // without requiring a new build-limit slot just to remove old orders.
+        Position_Dword checked = position;
+        unsigned blocker = 0;
+        std::vector<UnitStruct*> clearance;
+        bool valid = false;
+        try
+        {
+            valid = CheckReplacementTile(*ta, ta->Players[ta->LocalHumanPlayer_PlayerID], *upgrade.target,
+                static_cast<unsigned short>(upgrade.target->UnitInGameIndex), ta->UnitDef[type],
+                left, top, checked, blocker, *constructor, clearance);
+        }
+        catch (...) { valid = false; }
+        if (!valid) return true;
+        if (CancelUpgrade(*ta, upgrade, actions))
+        {
+            if (applied) *applied = true;
+            return true;
+        }
     }
     if (!PreparePreparedUpgrade(*ta, upgrade, left, top, false)) return true;
     QueueUpgrade(*ta, upgrade, actions, shift, true, applied);
