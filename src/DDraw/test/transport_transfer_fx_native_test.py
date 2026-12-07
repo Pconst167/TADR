@@ -19,7 +19,7 @@ PREFIX = bytes.fromhex("8B81400500008B4C2404568B700C")
 
 
 def router():
-    source = (ROOT / "TransportTransferFx.cpp").read_text()
+    source = (ROOT / "TransportTransferFx.cpp").read_text(encoding="utf-8")
     prefix = re.search(r"kSetValuePrefix\[\]\s*=\s*\{(.*?)\}", source, re.S).group(1)
     assert bytes(int(b, 16) for b in re.findall(r"0x([0-9a-fA-F]{2})", prefix)) == PREFIX
     start = source.index("    int __stdcall CobSetProc(")
@@ -202,15 +202,15 @@ int __cdecl main()
 def emit(folder):
     folder.mkdir(parents=True, exist_ok=True)
     cpp = folder / "transport-transfer-fx-native.cpp"
-    cpp.write_text(HARNESS.replace("// PRODUCTION_ROUTER", router()))
+    cpp.write_text(HARNESS.replace("// PRODUCTION_ROUTER", router()), encoding="utf-8")
     hooks = []
     preamble = "#include <windows.h>\n#include <cstdio>\n#include <cstring>\ntypedef unsigned char byte;\n"
     for name in ("Hook.cpp", "InlineHook.cpp", "etc.cpp"):
-        original = (ROOT / "hook" / name).read_text()
+        original = (ROOT / "hook" / name).read_text(encoding="utf-8")
         include = '#include "..\\oddraw.h"'
         assert original.count(include) == 1
         copied = folder / name
-        copied.write_text(original.replace(include, preamble))
+        copied.write_text(original.replace(include, preamble), encoding="utf-8")
         hooks.append(copied)
     return cpp, hooks
 
@@ -229,7 +229,7 @@ def main():
         folder = Path(directory)
         cpp, hooks = emit(folder)
         binary = folder / "transport-transfer-fx-native.exe"
-        subprocess.run(["cl", "/nologo", "/std:c++17", "/EHsc", "/W3", "/O2", "/Gz", "/Oy-", "/MT",
+        subprocess.run(["cl", "/nologo", "/utf-8", "/std:c++17", "/EHsc", "/W3", "/O2", "/Gz", "/Oy-", "/MT",
             "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(ROOT), "/I" + str(ROOT / "hook"), str(cpp),
             *(str(hook) for hook in hooks), "/Fe:" + str(binary), "/link", "/BASE:0x10000000",
             "/DYNAMICBASE:NO", "/FIXED", "kernel32.lib", "user32.lib", "advapi32.lib"], cwd=folder, check=True)
