@@ -1,4 +1,4 @@
-name: Validate unfinished-unit sharing guard
+name: Validate factory prequeue sharing safety
 on:
   push:
     branches: ['ci/factory-prequeue-share-20261207']
