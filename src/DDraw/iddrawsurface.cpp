@@ -30,6 +30,7 @@ using namespace std;
 #include "PrependOrders.h"
 #include "AlliedCursors.h"
 #include "AlliedCursorDraw.h"
+#include "TransportTransferFx.h"
 #include "commanderwarp.h"
 #include "maprect.h"
 
@@ -720,6 +721,15 @@ HRESULT __stdcall IDDrawSurface::Unlock(LPVOID arg1)
                 }
 #endif
 
+#if TRANSPORT_TRANSFER_FX_ENABLE
+                if (LockedPixelBitCount == 8 && TAmainStruct_PtrPtr && *TAmainStruct_PtrPtr)
+                {
+                    PROFILE_SCOPE("Unlock.TransportTransferFx");
+                    TransportTransferFx::Render(static_cast<char*>(SurfaceMemory), dwWidth, dwHeight, lPitch,
+                        **TAmainStruct_PtrPtr);
+                }
+#endif
+
 				// Direct-pixel overlays must write while lpBack is still locked
 				// (i.e. before the lpBack->Unlock below).  Subsequent DDraw blits
 				// (Income, dialogs, TAHook) deliberately paint on top.
@@ -873,6 +883,15 @@ HRESULT __stdcall IDDrawSurface::Unlock(LPVOID arg1)
                     if (LockedPixelBitCount == 8 && ta && DataShare && DataShare->TAProgress == TAInGame)
                         AlliedCursorDraw::Draw(static_cast<char*>(SurfaceMemory), dwWidth, dwHeight, lPitch,
                             *ta, AlliedCursors::Snapshot(ta), AlliedCursorDraw::Pass::Battlefield);
+                }
+#endif
+
+#if TRANSPORT_TRANSFER_FX_ENABLE
+                if (LockedPixelBitCount == 8 && TAmainStruct_PtrPtr && *TAmainStruct_PtrPtr)
+                {
+                    PROFILE_SCOPE("Unlock.TransportTransferFx");
+                    TransportTransferFx::Render(static_cast<char*>(SurfaceMemory), dwWidth, dwHeight, lPitch,
+                        **TAmainStruct_PtrPtr);
                 }
 #endif
 

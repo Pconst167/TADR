@@ -1,5 +1,8 @@
 #pragma once
 
+// Three-second blue transport group light; requires the matching ESC scripts.
+#define TRANSPORT_TRANSFER_FX_ENABLE 0
+
 #define TDRAW_CONFIG_NAME "prota"
 
 // Independent player upgrades. Escalation opts in; other profiles keep them out.

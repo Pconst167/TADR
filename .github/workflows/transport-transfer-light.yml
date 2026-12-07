@@ -1,0 +1,76 @@
+name: Validate blue transport group light
+on:
+  push:
+    branches: ['test/transport-transfer-light-20261207']
+permissions:
+  contents: read
+jobs:
+  behavior:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise production geometry and signal lifecycle
+        run: |
+          python3 src/DDraw/test/transport_transfer_fx_test.py
+  native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Execute real Win32 setter hook and fallback
+        shell: pwsh
+        run: |
+          python src/DDraw/test/transport_transfer_fx_native_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Native setter ABI test failed' }
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: escalation-on, mod: ESCALATION, enabled: 1, mask: 111}
+          - {name: escalation-off, mod: ESCALATION, enabled: 0, mask: 111}
+          - {name: prota-off, mod: PROTA, enabled: 0, mask: 0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Select explicit mod feature gate
+        shell: python
+        run: |
+          from pathlib import Path
+          mods=['bta','escalation','mayhem','ota','prota','tazero','twilight']
+          for mod in mods:
+              b=Path('src/DDraw/config_'+mod+'.h').read_bytes()
+              expected=1 if mod=='escalation' else 0
+              assert b.count(('#define TRANSPORT_TRANSFER_FX_ENABLE '+str(expected)).encode())==1
+          p=Path('src/DDraw/config_${{ matrix.mod }}.h'.lower())
+          if '${{ matrix.mod }}'=='ESCALATION':
+              p.write_bytes(p.read_bytes().replace(b'#define TRANSPORT_TRANSFER_FX_ENABLE 1',b'#define TRANSPORT_TRANSFER_FX_ENABLE ${{ matrix.enabled }}'))
+      - name: Build and verify retained updates and blue effect
+        shell: pwsh
+        run: |
+          msbuild src/DDraw/ddraw.vcxproj /p:Configuration=ReleasePublic /p:Platform=Win32 /p:TDRAW_CONFIG=TDRAW_CONFIG_${{ matrix.mod }}
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          python src/DDraw/test/verify_player_upgrades.py src/DDraw/Public/tdraw.dll --mask ${{ matrix.mask }}
+          if ($LASTEXITCODE -ne 0) { throw 'Retained feature verification failed' }
+          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert (b'[TransportTransferFx] installed: local blue transfer effect' in b)==bool(${{ matrix.enabled }}); assert (b'[FactoryPrequeue] build=native-prequeue-v6' in b)==('${{ matrix.mod }}'=='ESCALATION'); assert b'diagnostic=stall-v1' not in b"
+          if ($LASTEXITCODE -ne 0) { throw 'Effect and factory feature verification failed' }
+          python src/DDraw/tools/check_win7_imports.py src/DDraw/Public/tdraw.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 7 compatibility failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transport-light-${{ matrix.name }}
+          path: |
+            src/DDraw/Public/tdraw.dll
+            src/DDraw/Public/tdraw.map
+          if-no-files-found: error
