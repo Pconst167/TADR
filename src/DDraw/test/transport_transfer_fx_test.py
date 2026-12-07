@@ -98,7 +98,8 @@ Shared* DataShare=&shared;
 TAdynmemStruct* world=nullptr;
 TAdynmemStruct** TAmainStruct_PtrPtr=&world;
 struct Position_Dword {int X=0,Y=0;};
-int Ground(Position_Dword*) {return 0;}
+int sampledGround=70;
+int Ground(Position_Dword*) {return sampledGround;}
 int(*GetPosHeight)(Position_Dword*)=Ground;
 struct PALETTEENTRY {BYTE peRed=0,peGreen=0,peBlue=0,peFlags=0;};
 PALETTEENTRY TAPalette[256];
@@ -151,16 +152,32 @@ int main() {
         if(property==0x5458){assert(result==1&&b.Esp==before+12&&b.rtnAddr_Pvoid==reinterpret_cast<void*>(args[0]));}
         else{assert(result==0&&b.Esp==before&&b.rtnAddr_Pvoid==nullptr);}
     };
+    units[1].SizeFootX=8;units[1].SizeFootZ=9;
     const auto originalUnits=units;
     set(6,1);assert(g_effects.empty());
-    set(0x5458,1);assert(g_effects.size()==1&&g_effects[0].started==0);
+    set(0x5458,1);assert(g_effects.size()==1&&g_effects[0].started==0&&g_effects[0].radius==100);
     ta.GameTime=5;set(0x5458,1);assert(g_effects.size()==1&&g_effects[0].started==0);
     set(0x5458,0);assert(g_effects.empty());
+    std::strcpy(definitions[1].UnitName,"armmuat");set(0x5458,1);assert(g_effects.size()==1&&g_effects[0].radius==150);
+    set(0x5458,0);std::strcpy(definitions[1].UnitName,"armatlas");
     set(0x5458,2);assert(g_effects.size()==1&&g_effects[0].started==5);
     std::vector<char> pixels(200*160,17);
     ta.GameTime=35;TransportTransferFx::Render(pixels.data(),192,160,200,ta);
     assert(std::count_if(pixels.begin(),pixels.end(),[](char p){return p!=17;})>0);
     assert(std::memcmp(units.data(),originalUnits.data(),sizeof(units))==0);
+    // The native a2 mesh is 100 world units below its owner, regardless of
+    // terrain sampling. Its round footprint must follow the same bobbing plane.
+    auto nativeReference=[&](int top,int bottom) {
+        std::vector<char> expected(200*160,17);
+        AlliedCursorGeometry::Surface surface={reinterpret_cast<unsigned char*>(expected.data()),192,160,200,{0,0,192,160},{}};
+        TransportTransferFxGeometry::Cylinder(surface,{96,top,bottom,100,30},BlueBlends());
+        return expected;
+    };
+    assert(pixels==nativeReference(70,120));
+    units[1].ZPos=124;std::fill(pixels.begin(),pixels.end(),17);
+    TransportTransferFx::Render(pixels.data(),192,160,200,ta);
+    assert(pixels==nativeReference(58,108));
+    units[1].ZPos=100;
     ta.GameTime=95;TransportTransferFx::Render(pixels.data(),192,160,200,ta);assert(g_effects.empty());
     set(0x5458,1);assert(g_effects.size()==1);
     ta.GameTime=0;TransportTransferFx::Render(pixels.data(),192,160,200,ta);assert(g_effects.empty());
@@ -182,7 +199,7 @@ int main() {
             source.write_text(stubs + production + tests)
             subprocess.run(["g++", "-std=c++17", "-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-I", str(ROOT), str(source), "-o", str(exe)], check=True)
             environment = dict(os.environ, ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="halt_on_error=1")
-            result = subprocess.run([str(exe)], check=True, capture_output=True, text=True, env=environment)
+            result = subprocess.run([str(exe)], check=True, capture_output=True, text=True, env=environment, timeout=10)
             self.assertIn("Actual runtime magic/fallback ABI", result.stdout)
 
     def test_actual_geometry_phases_clipping_and_extreme_coordinates(self):
@@ -197,9 +214,9 @@ int main() {
 namespace G = AlliedCursorGeometry;
 namespace B = TransportTransferFxGeometry;
 constexpr int W=192,H=160,P=200,GUARD=64;
-G::BlendTable blends() {
-    G::BlendTable b={};
-    for(int a=0;a<9;++a)for(int p=0;p<256;++p)b[a][p]=a?100+a:p;
+B::BloomTable blends() {
+    B::BloomTable b={};
+    for(int a=0;a<32;++a)for(int p=0;p<256;++p)b[a][p]=a?100+a:p;
     return b;
 }
 std::vector<unsigned char> raster(B::Beam beam,G::Rect clip={0,0,W,H},G::Rect excluded={}) {
@@ -230,6 +247,33 @@ int main() {
     assert(start[GUARD+130*P+96]==17&&extended[GUARD+130*P+96]!=17);
     assert(changed(gathered)<changed(extended));
     assert(extended[GUARD+80*P+130]!=17&&gathered[GUARD+80*P+130]==17);
+    // Native TA projects a ground disk with equal X/Z scale.  Use one cap,
+    // then compare its horizontal/vertical core and soft bloom numerically.
+    const auto circle=raster({96,80,80,40,30});
+    auto at=[&](int dx,int dy){return circle[GUARD+(80+dy)*P+96+dx];};
+    for(int r=0;r<=40+B::BloomMargin(40);++r)assert(at(r,0)==at(0,r));
+    assert(at(0,0)>at(20,0)&&at(20,0)>at(40,0));
+    assert(at(40,0)>at(45,0)&&at(45,0)>17&&at(40+B::BloomMargin(40),0)==17);
+    const auto ordinary=raster({96,30,130,40,75});
+    const auto flash=raster({96,30,130,40,85});
+    assert(flash[GUARD+80*P+96]>ordinary[GUARD+80*P+96]);
+    G::Palette palette={};
+    for(int i=0;i<256;++i)palette[i]={((i>>5)&7)*255/7,((i>>2)&7)*255/7,(i&3)*255/3};
+    const auto additive=B::MakeBloomTable(palette);
+    for(int background=0;background<256;++background) {
+        assert(additive[0][background]==background);
+        auto prior=palette[background];
+        for(int level=1;level<32;++level) {
+            const auto color=palette[additive[level][background]];
+            assert(color.blue>=prior.blue);
+            assert(3*color.red+6*color.green+color.blue>=3*prior.red+6*prior.green+prior.blue);
+            prior=color;
+        }
+        assert(prior.red==255&&prior.green==255&&prior.blue==255);
+    }
+    const auto haloBlue=palette[additive[10][0]],whiteCore=palette[additive[31][0]];
+    assert(haloBlue.blue>haloBlue.red&&haloBlue.blue>haloBlue.green);
+    assert(whiteCore.red==255&&whiteCore.green==255&&whiteCore.blue==255);
     raster({96,30,130,40,45},{20,15,170,145},{80,70,110,95});
     for(auto beam:std::vector<B::Beam>{{96,30,130,0,1},{96,30,130,513,1},{96,130,30,40,1},
         {96,0,4097,40,1},{96,30,130,40,90},{INT_MAX,INT_MIN,INT_MIN+100,40,30},
@@ -253,7 +297,7 @@ int main() {
             source.write_text(program)
             subprocess.run(["g++", "-std=c++17", "-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-I", str(ROOT), str(source), "-o", str(exe)], check=True)
             environment = dict(os.environ, ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="halt_on_error=1")
-            result = subprocess.run([str(exe)], check=True, capture_output=True, text=True, env=environment)
+            result = subprocess.run([str(exe)], check=True, capture_output=True, text=True, env=environment, timeout=10)
             self.assertIn("1000 extreme-coordinate cases passed", result.stdout)
 
 

@@ -153,8 +153,7 @@ namespace
             return;
         }
         if ((value != 1 && value != 2) || g_effects.size() >= 256) return;
-        const int footprint = (unit->SizeFootX > unit->SizeFootZ ? unit->SizeFootX : unit->SizeFootZ) * 8;
-        const int radius = GroupRadius(*unit->UnitType) + (footprint > 0 && footprint < 128 ? footprint : 16);
+        const int radius = GroupRadius(*unit->UnitType);
         g_effects.push_back({unit, unit->UnitType, script, script->model, static_cast<unsigned short>(unit->UnitInGameIndex),
             static_cast<unsigned short>(unit->UnitID), ta->GameTime, radius});
     }
@@ -183,27 +182,23 @@ namespace
         return 0;
     }
 
-    AlliedCursorGeometry::BlendTable BlueBlends()
+    TransportTransferFxGeometry::BloomTable BlueBlends()
     {
         static AlliedCursorGeometry::Palette previous = {};
-        static AlliedCursorGeometry::BlendTable blends = {};
+        static TransportTransferFxGeometry::BloomTable blends = {};
         static bool ready = false;
         AlliedCursorGeometry::Palette palette = {};
         bool changed = !ready;
-        int nearest = 0, distance = 1000000;
         for (int i = 0; i < 256; ++i)
         {
             const auto& p = TAPalette[i];
             palette[i] = {p.peRed, p.peGreen, p.peBlue};
             changed = changed || previous[i].red != p.peRed || previous[i].green != p.peGreen
                 || previous[i].blue != p.peBlue;
-            const int dr = p.peRed - 40, dg = p.peGreen - 145, db = p.peBlue - 255;
-            const int candidate = dr * dr + dg * dg + db * db;
-            if (candidate < distance) { nearest = i; distance = candidate; }
         }
         if (changed)
         {
-            blends = AlliedCursorGeometry::MakeBlendTable(palette, static_cast<unsigned char>(nearest));
+            blends = TransportTransferFxGeometry::MakeBloomTable(palette);
             previous = palette;
             ready = true;
         }
@@ -248,6 +243,7 @@ namespace TransportTransferFx
             return;
         }
         IDDrawSurface::OutptTxt("[TransportTransferFx] installed: local blue transfer effect, COB SET 0x5458");
+        IDDrawSurface::OutptTxt("[TransportTransferFx] style=blue-bloom-v2");
     }
 
     void Shutdown()
@@ -297,19 +293,17 @@ namespace TransportTransferFx
                 || fx.unit->UnkPTR2 != fx.script || fx.unit->Object3do != fx.model)
             { it = g_effects.erase(it); continue; }
             const auto& unit = *fx.unit;
-            if (unit.XPos < ta.MapSizeX && unit.YPos < ta.MapSizeY && GetPosHeight)
+            if (unit.XPos < ta.MapSizeX && unit.YPos < ta.MapSizeY)
             {
-                Position_Dword ground = {};
-                ground.X = unit.XPos;
-                ground.Y = unit.YPos;
-                int groundHeight = GetPosHeight(&ground);
-                if (groundHeight < ta.SeaLevel) groundHeight = ta.SeaLevel;
                 const int altitude = unit.ZPos;
-                if (groundHeight > altitude) groundHeight = altitude;
+                // The native a2 loading ring is a horizontal mesh 100 world
+                // units below the aircraft. Match its projection even while
+                // the aircraft bobs, rather than sampling a different plane.
+                const int circleAltitude = altitude - 100;
                 const int x = unit.XPos - ta.EyeBallMapXPos + screen.left;
                 const int y = unit.YPos - ta.EyeBallMapYPos + screen.top;
                 TransportTransferFxGeometry::Cylinder(surface,
-                    {x, y - altitude / 2, y - groundHeight / 2, fx.radius, elapsed}, blends);
+                    {x, y - altitude / 2, y - (circleAltitude >> 1), fx.radius, elapsed}, blends);
             }
             ++it;
         }

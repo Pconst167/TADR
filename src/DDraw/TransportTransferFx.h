@@ -10,6 +10,8 @@ namespace TransportTransferFx
     constexpr unsigned kCobProperty = 0x5458u;
     constexpr int kDurationTicks = 90;
     // SET kCobProperty: 1 starts loading, 2 starts unloading, 0 stops.
+    // Presentation uses additive blue/white bloom inside native 100/150-unit
+    // circular footprints, followed by a gathering flash during the last 9 ticks.
 
     void Install();
     void Shutdown();

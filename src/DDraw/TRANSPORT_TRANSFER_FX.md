@@ -1,7 +1,7 @@
 # Blue transport group light
 
 The matching Escalation scripts start one blue cylinder effect for a complete
-loading or unloading group. The light reaches the ground and narrows over three
+loading or unloading group. The bright additive blue light reaches the native loading-circle plane and narrows over three
 seconds (90 simulation ticks); the scripts transfer cargo only after that wait.
 Aircraft altitude and the existing ferry controls, capacities and transfer ranges
 remain unchanged.
@@ -30,3 +30,9 @@ Validation includes native setter ABI and fallback checks, portable raster
 clipping/animation checks, independent execution of the actual patched COB
 callers, and Windows builds with the feature enabled and disabled. Gameplay and
 multiplayer still need testing.
+
+The initial light footprint matches the native a2 mesh exactly: radius 100 for
+Atlas/Valkyrie and 150 for Sky Crane/Emissary. TA projects ground X/depth circles
+as round; only altitude is halved. The native ring is 100 world units below the
+aircraft, and the light uses that same moving plane. A bounded soft halo surrounds
+the footprint, with a blue-white core, pulsing light and a final gathering flash.
