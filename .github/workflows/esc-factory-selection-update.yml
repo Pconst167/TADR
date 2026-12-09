@@ -1,0 +1,62 @@
+name: Build ESC with reviewed factory selection
+on:
+  push:
+    branches: ['build/esc-factory-selection-update-20261209']
+permissions:
+  contents: read
+jobs:
+  behavior:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check factory selection, sharing safety and retained adapters
+        run: |
+          python3 src/DDraw/test/factory_prequeue_test.py
+          python3 src/DDraw/test/factory_prequeue_selection_test.py
+          python3 src/DDraw/test/factory_product_integration_test.py
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_x86
+      - name: Run native selection, sharing, settings and completion fixtures
+        shell: pwsh
+        run: |
+          python src/DDraw/test/factory_prequeue_native_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Native selection and sharing failed' }
+          python src/DDraw/test/factory_prequeue_orders_native_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Native orders failed' }
+          python src/DDraw/test/factory_prequeue_settings_native_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Native settings failed' }
+      - name: Verify requested feature selection
+        shell: python
+        run: |
+          from pathlib import Path
+          b=Path('src/DDraw/config_escalation.h').read_bytes()
+          assert b.count(b'#define FACTORY_PREQUEUE_ENABLE 1')==1
+          assert b.count(b'#define LAB_BUILD_CYCLES_ENABLE 1')==1
+          assert b.count(b'#define ALLIED_CURSORS_ENABLE 0')==1
+      - name: Build and verify the combined Escalation DLL
+        shell: pwsh
+        run: |
+          msbuild src/DDraw/ddraw.vcxproj /p:Configuration=ReleasePublic /p:Platform=Win32 /p:TDRAW_CONFIG=TDRAW_CONFIG_ESCALATION
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          python src/DDraw/test/verify_player_upgrades.py src/DDraw/Public/tdraw.dll --mask 111
+          if ($LASTEXITCODE -ne 0) { throw 'Retained feature verification failed' }
+          python -c "from pathlib import Path; b=Path('src/DDraw/Public/tdraw.dll').read_bytes(); assert b'[FactoryPrequeue] build=native-prequeue-v7' in b; assert b'[ShootAllHotkey] build=alt-p-v2' in b; assert b'[LabBuildCycles] build=native-cycle-v3' in b; assert not any(s in b for s in (b'[FactoryControl]', b'[TransportTransferFx]', b'[AlliedCursors]', b'diagnostic=stall-v1'))"
+          if ($LASTEXITCODE -ne 0) { throw 'Factory or removal checks failed' }
+          python src/DDraw/tools/check_win7_imports.py src/DDraw/Public/tdraw.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Windows 7 compatibility failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esc-factory-selection-update
+          path: |
+            src/DDraw/Public/tdraw.dll
+            src/DDraw/Public/tdraw.map
+          if-no-files-found: error
