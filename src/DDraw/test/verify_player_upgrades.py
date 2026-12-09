@@ -7,7 +7,7 @@ MARKERS = (
     b'[DrawnMove] build=alt-v6',
     b'[MexUpgrade] build=native-occupancy-v4',
     b'[BuildRectangle] row-alt-v6',
-    b'[QueuePrepend] build=ctrl-shift-v4',
+    b'[QueuePrepend] build=ctrl-shift-v5',
     b'[AlliedCursors] build=light-v2-smooth',
     b'[UnitStatsPanel] build=bottom-bar-v2',
     b'[LabBuildCycles] build=native-cycle-v3',

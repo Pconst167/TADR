@@ -203,6 +203,41 @@ namespace PrependQueue
         cursor.initialized = true;
         return Result::Inserted;
     }
+
+    // A running construction barrier cannot be suspended. Insert new work
+    // after its retained bookkeeping prefix, before the old future queue.
+    // The adapter identifies/validates that prefix; this policy additionally
+    // verifies list membership before allocating or changing any links.
+    template<class Engine>
+    Result InsertPending(Engine& engine, typename Engine::Unit& unit,
+                         const typename Engine::Request& request,
+                         Cursor<Engine>& cursor, typename Engine::Node* prefixTail)
+    {
+        typedef typename Engine::Node Node;
+        if (cursor.initialized)
+            return Insert(engine, unit, request, cursor);
+        Detail::QueueInfo<Engine> info;
+        if (!prefixTail || !Detail::Inspect(engine, engine.Head(unit), prefixTail,
+                static_cast<Node*>(NULL), info) || !info.hasAnchor || info.count == MaxOrders)
+            return Result::InvalidQueue;
+        Node* anchor = engine.Next(prefixTail);
+        void* raw = engine.AllocateRaw();
+        if (!raw)
+            return Result::AllocationFailed;
+        Node* urgent = engine.Construct(unit, raw, request);
+        if (!urgent)
+        {
+            engine.FreeRaw(raw);
+            return Result::AllocationFailed;
+        }
+        engine.SetBoundary(urgent, anchor == NULL);
+        engine.InsertBefore(unit, urgent, anchor);
+        cursor.unit = &unit;
+        cursor.anchor = anchor;
+        cursor.lastPrefix = urgent;
+        cursor.initialized = true;
+        return Result::Inserted;
+    }
 }
 
 #endif

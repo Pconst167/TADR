@@ -93,8 +93,15 @@ struct UnitStruct {
     UnitOrdersStruct* UnitOrders=nullptr;
 };
 static UnitStruct* factoryProductUnit=nullptr;
+static UnitOrdersStruct* factoryConstructionOrder=nullptr;
 namespace FactoryPrequeue {
-    bool IsFactoryProduct(UnitStruct* unit, bool = false) { return unit==factoryProductUnit; }
+    UnitOrdersStruct* GetFactoryProductOrder(UnitStruct* unit, bool allowCompleted=false) {
+        return unit==factoryProductUnit && (allowCompleted || unit->Nanoframe!=0)
+            ? factoryConstructionOrder : nullptr;
+    }
+    bool IsFactoryProduct(UnitStruct* unit, bool allowCompleted=false) {
+        return GetFactoryProductOrder(unit,allowCompleted)!=nullptr;
+    }
 }
 struct UnitOrdersStruct {
     unsigned char COBHandler_index=0, State=0;
@@ -314,7 +321,7 @@ static void Reset() {
     assert(context==nullptr && !requested && !mutating);
     hooks.clear(); installed=false; enabled=true; modifier=0; modifierMask=3; successLogs=failureLogs=0;
 #endif
-    factoryProductUnit=nullptr;
+    factoryProductUnit=nullptr; factoryConstructionOrder=nullptr;
     CodeFixture(); shared=Shared{}; configuration=Config{}; MyConfig=&configuration;
     PrependOrders::SetInputHooksReady(true); // Model the guarded native input installation.
     pressedKeys={VK_CONTROL,VK_SHIFT}; warnings=insertedLogs=inputDisabledLogs=0; failAction=0;
@@ -743,43 +750,235 @@ static void TestBuildResumptionAndRotation() {
         }
     }
 }
-static void TestFactoryProductPreservesConstruction() {
-    Reset(); Scenario world; PrependOrders::Install();
-    auto* construction=world.Order(ordertype::LOAD,10,0x225u);
-    auto* tail=world.Order(ordertype::PATROL,20);
-    construction->NextOrder=tail; world.actor().UnitOrders=construction;
-    world.actor().Nanoframe=0.5f; factoryProductUnit=&world.actor();
+// This fixture supplies only the independently validated FactoryPrequeue
+// identity. The adapter's real dispatch, classifier, constructor and insertion
+// policy execute here. GetBuilt and BeCarried use their native action names.
+struct ProductQueue {
+    Scenario& world;
+    UnitOrdersStruct *head=nullptr,*construction=nullptr,*carried=nullptr;
+    UnitOrdersStruct *oldMove=nullptr,*oldBuild=nullptr,*prefixTail=nullptr;
+    ProductQueue(Scenario& scenario,bool carrier=true,bool future=true,bool immediate=false):world(scenario) {
+        const unsigned kinds[]={ordertype::MOVE,ordertype::ATTACK,ordertype::BUILD,
+            ordertype::RECLAIM,ordertype::REPAIR,ordertype::PATROL,ordertype::CAPTURE,ordertype::DEFEND,ordertype::STOP};
+        const char* names[]={"Move","Attack","Build","Reclaim","Repair","Patrol","Capture","Guard","Stop"};
+        for(unsigned i=0;i<sizeof(kinds)/sizeof(kinds[0]);++i)actionTable[Action(kinds[i])].technicalName=names[i];
+        construction=world.Order(ordertype::LOAD,10,0x225u);
+        construction->COBHandler_index=99;construction->State=7;
+        construction->AttackTargat=&world.units[3];
+        actionTable[99].technicalName="GetBuilt";
+        prefixTail=construction;head=construction;
+        if(carrier) {
+            carried=world.Order(ordertype::LOAD,11,0x24u);
+            carried->COBHandler_index=98;carried->State=3;
+            // Native BeCarried lacks the target-reference flag: NULL is normal.
+            carried->AttackTargat=nullptr;actionTable[98].technicalName="BeCarried";
+            construction->NextOrder=carried;prefixTail=carried;
+        }
+        if(future) {
+            oldMove=world.Order(ordertype::MOVE,211,1u);
+            oldMove->State=2;
+            oldBuild=world.Order(ordertype::BUILD,322,1u|0x1000u);
+            oldBuild->AttackTargat=&world.units[7];oldBuild->State=4;
+            prefixTail->NextOrder=oldMove;oldMove->NextOrder=oldBuild;
+        }
+        if(immediate) {
+            head=world.Order(ordertype::STOP,9,0x20u);
+            head->COBHandler_index=97;head->NextOrder=construction;
+            actionTable[97].technicalName="Standing_FireOrder";
+        }
+        world.actor().UnitOrders=head;world.actor().Nanoframe=.5f;
+        factoryProductUnit=&world.actor();factoryConstructionOrder=construction;
+        world.ResetCounts();
+    }
+};
+using OrderImage=std::array<unsigned char,sizeof(UnitOrdersStruct)>;
+static OrderImage ImageOrder(const UnitOrdersStruct* order) {
+    OrderImage result;std::memcpy(result.data(),order,result.size());return result;
+}
+static void AssertOrderUnchanged(const UnitOrdersStruct* order,const OrderImage& image,bool allowNext=false) {
+    auto actual=ImageOrder(order);
+    if(allowNext) {
+        const auto offset=offsetof(UnitOrdersStruct,NextOrder);
+        std::copy(image.begin()+offset,image.begin()+offset+sizeof(order->NextOrder),actual.begin()+offset);
+    }
+    assert(actual==image);
+}
+static void TestFactoryProductPrependsPendingWork() {
+    for(bool carrier:{false,true})for(bool future:{false,true})for(bool immediate:{false,true})
+        for(float remaining:{0.5f,0.0f}) {
+        Reset();Scenario world;PrependOrders::Install();ProductQueue q(world,carrier,future,immediate);
+        // Completion can reach zero before the protected GetBuilt is dispatched.
+        // The barrier must remain intact through that same input update.
+        world.actor().Nanoframe=remaining;
+        const UnitStruct before=world.actor();
+        const auto construction=ImageOrder(q.construction),prefix=ImageOrder(q.prefixTail);
+        const auto head=ImageOrder(q.head);
+        const auto oldMove=future?ImageOrder(q.oldMove):OrderImage{};
+        const auto oldBuild=future?ImageOrder(q.oldBuild):OrderImage{};
+        {
+            PrependOrders::Batch batch(true);
+            Dispatch(world.actor(),ordertype::ATTACK,1,&world.units[7]);
+#if FACTORY_PREQUEUE_ENABLE
+            auto* urgent=q.prefixTail->NextOrder;
+            assert(urgent && urgent!=q.oldMove && urgent->COBHandler_index==Action(ordertype::ATTACK));
+            assert(urgent->AttackTargat==&world.units[7] && urgent->Unit_ptr==&world.actor());
+            assert(urgent->BuildUnitID==71 && urgent->BuildCount==72 && urgent->OrderParameter3==0);
+            assert(urgent->Pos.X==900 && urgent->Pos.Y==700 && urgent->State==0);
+            assert(urgent->NextOrder==q.oldMove && bool(urgent->Order_State&0x1000u)==!future);
+            assert((urgent->Order_State&0x2001u)==0x2001u && !(urgent->Order_State&4u));
+            assert(allocationCalls==1 && constructorCalls==1 && removed==0 && destroyed==0);
+            assert(sent.empty() && warnings==0);
+#else
+            assert(q.prefixTail->NextOrder==q.oldMove);
+            assert(allocationCalls==0 && sent.empty() && warnings==1);
+#endif
+        }
+        assert(std::memcmp(&before,&world.actor(),sizeof(before))==0);
+        AssertOrderUnchanged(q.prefixTail,prefix,true);
+        AssertOrderUnchanged(q.construction,construction,!carrier);
+        if(immediate)AssertOrderUnchanged(q.head,head);
+        if(future){AssertOrderUnchanged(q.oldMove,oldMove);AssertOrderUnchanged(q.oldBuild,oldBuild);}
+    }
+}
+static void TestFactoryProductBatchAndRotation() {
+#if FACTORY_PREQUEUE_ENABLE
+    Reset();Scenario world;PrependOrders::Install();ProductQueue q(world,true,true,true);
+    const auto construction=ImageOrder(q.construction),carried=ImageOrder(q.carried);
+    const auto oldMove=ImageOrder(q.oldMove),oldBuild=ImageOrder(q.oldBuild);
+    currentRotation=3;
+    {
+        PrependOrders::Batch batch(true);
+        Dispatch(world.actor(),ordertype::MOVE,1);
+        Dispatch(world.actor(),ordertype::BUILD,1);
+        Dispatch(world.actor(),ordertype::RECLAIM,1,&world.units[7]);
+        assert(Commands(world.actor())==std::vector<unsigned>({97,99,98,Action(ordertype::MOVE),
+            Action(ordertype::BUILD),Action(ordertype::RECLAIM),Action(ordertype::MOVE),Action(ordertype::BUILD)}));
+        auto* move=q.carried->NextOrder;auto* build=move->NextOrder;auto* reclaim=build->NextOrder;
+        assert(reclaim->NextOrder==q.oldMove && reclaim->AttackTargat==&world.units[7]);
+        assert(rotations.at(build)==3 && rotations.count(q.oldBuild)==0);
+        assert(build->BuildUnitID==71 && build->BuildCount==72 && build->State==0);
+        assert(!(move->Order_State&0x1000u) && !(build->Order_State&0x1000u)
+            && !(reclaim->Order_State&0x1000u) && (q.oldBuild->Order_State&0x1000u));
+        assert(allocationCalls==3 && constructorCalls==3 && removed==0 && sent.empty() && warnings==0);
+    }
+    // A later input is a new prepend block before the previous urgent block.
+    auto* firstUrgent=q.carried->NextOrder;
+    {PrependOrders::Batch next(true);Dispatch(world.actor(),ordertype::PATROL,1);}
+    assert(q.carried->NextOrder->COBHandler_index==Action(ordertype::PATROL));
+    assert(q.carried->NextOrder->NextOrder==firstUrgent && removed==0 && sent.empty());
+    AssertOrderUnchanged(q.construction,construction);AssertOrderUnchanged(q.carried,carried,true);
+    AssertOrderUnchanged(q.oldMove,oldMove);AssertOrderUnchanged(q.oldBuild,oldBuild);
+    assert(world.actor().Nanoframe==.5f && world.actor().UnitOrders==q.head);
+#endif
+}
+static void TestFactoryProductEmptyFutureBatch() {
+#if FACTORY_PREQUEUE_ENABLE
+    Reset();Scenario world;PrependOrders::Install();ProductQueue q(world,true,false);
+    {
+        PrependOrders::Batch batch(true);
+        Dispatch(world.actor(),ordertype::MOVE,1);
+        Dispatch(world.actor(),ordertype::BUILD,1);
+        Dispatch(world.actor(),ordertype::REPAIR,1,&world.units[7]);
+    }
+    assert(Commands(world.actor())==std::vector<unsigned>({99,98,Action(ordertype::MOVE),Action(ordertype::BUILD),Action(ordertype::REPAIR)}));
+    auto* move=q.carried->NextOrder;auto* build=move->NextOrder;auto* repair=build->NextOrder;
+    assert(!(move->Order_State&0x1000u) && !(build->Order_State&0x1000u)
+        && (repair->Order_State&0x1000u) && !repair->NextOrder);
+    assert(q.construction->Order_State==0x225u && q.carried->Order_State==0x24u);
+    assert(removed==0 && allocationCalls==3 && constructorCalls==3 && sent.empty());
+#endif
+}
+static void TestFactoryProductNativeCommandsAndGuards() {
+    Reset();Scenario world;PrependOrders::Install();ProductQueue q(world);
+    const auto construction=ImageOrder(q.construction),prefix=ImageOrder(q.prefixTail);
+    const auto oldMove=ImageOrder(q.oldMove),oldBuild=ImageOrder(q.oldBuild);
+    // With no prepend batch, native Shift and ordinary-click behavior is exact.
+    Dispatch(world.actor(),ordertype::MOVE,1);
+    Dispatch(world.actor(),ordertype::BUILD,0);
+    assert(sent.size()==2 && sent[0].shift==1 && sent[1].shift==0);
+    assert(allocationCalls==0 && removed==0);
     world.ResetCounts();
     {
         PrependOrders::Batch batch(true);
-        Dispatch(world.actor(),ordertype::MOVE);
-        Dispatch(world.actor(),ordertype::BUILD);
-        Dispatch(world.actor(),ordertype::STOP);
+        Dispatch(world.actor(),ordertype::STOP,0);
+        Dispatch(world.actor(),ordertype::LOAD,0,&world.units[7]);
     }
-    assert(world.actor().UnitOrders==construction && construction->NextOrder==tail);
-    assert(construction->Order_State==0x225u && world.actor().Nanoframe==0.5f);
-    assert(allocationCalls==0 && removed==0 && constructorCalls==0 && destroyed==0);
 #if FACTORY_PREQUEUE_ENABLE
-    assert(warnings==0 && sent.size()==3);
-    assert(sent[0].action==Action(ordertype::MOVE) && sent[1].action==Action(ordertype::BUILD)
-        && sent[2].action==Action(ordertype::STOP));
-    for (const auto& command:sent) {
-        assert(command.shift==1 && command.unit==&world.actor() && command.target==nullptr);
-        assert(command.position.X==900 && command.position.Y==700 && command.p1==71 && command.p2==72);
-    }
-    // A qualifying product never bypasses normal ownership, spectator or target guards.
-    world.ResetCounts(); warnings=0;
+    assert(warnings==0 && sent.size()==2 && sent[0].action==Action(ordertype::STOP)
+        && sent[1].action==Action(ordertype::LOAD));
+    for(const auto& command:sent)assert(command.shift==1);
+    // A qualifying product still cannot bypass ownership, spectator or target guards.
+    world.ResetCounts();warnings=0;
     {
         PrependOrders::Batch batch(true);
-        world.actor().Owner_PlayerPtr0=&world.state.Players[1]; Dispatch(world.actor());
+        world.actor().Owner_PlayerPtr0=&world.state.Players[1];Dispatch(world.actor());
         world.actor().Owner_PlayerPtr0=&world.state.Players[0];
-        world.units[7].UnitID=0; Dispatch(world.actor(),ordertype::ATTACK,0,&world.units[7]);
+        world.units[7].UnitID=0;Dispatch(world.actor(),ordertype::ATTACK,0,&world.units[7]);
         world.units[7].UnitID=8;
-        world.information[0].PropertyMask=WATCH; Dispatch(world.actor());
+        world.information[0].PropertyMask=WATCH;Dispatch(world.actor());
     }
     assert(sent.empty() && warnings==1 && removed==0 && allocationCalls==0);
 #else
     assert(sent.empty() && warnings==1);
+#endif
+    AssertOrderUnchanged(q.construction,construction);AssertOrderUnchanged(q.prefixTail,prefix);
+    AssertOrderUnchanged(q.oldMove,oldMove);AssertOrderUnchanged(q.oldBuild,oldBuild);
+    assert(world.actor().UnitOrders==q.head && world.actor().Nanoframe==.5f);
+}
+static void TestFactoryProductFailureAndStalePrefix() {
+#if FACTORY_PREQUEUE_ENABLE
+    for(unsigned invalid=0;invalid<8;++invalid) {
+        Reset();Scenario world;PrependOrders::Install();ProductQueue q(world,true,true,true);
+        if(invalid==0)q.construction->Order_State|=0x1000u;
+        else if(invalid==1)q.carried->Order_State|=0x1000u;
+        else if(invalid==2)q.head->Order_State|=0x1000u;
+        else if(invalid==3)q.carried->Order_State&=~4u;
+        else if(invalid==4)q.carried->AttackTargat=&world.units[7];
+        else if(invalid==5)q.carried->Unit_ptr=&world.units[3];
+        else if(invalid==6)q.oldBuild->NextOrder=q.carried;
+        else {
+            factoryConstructionOrder=world.Order(ordertype::LOAD,90,0x225u);
+            factoryConstructionOrder->COBHandler_index=99;
+            factoryConstructionOrder->AttackTargat=&world.units[3];
+            world.ResetCounts();
+        }
+        const auto head=ImageOrder(q.head),construction=ImageOrder(q.construction);
+        const auto carried=ImageOrder(q.carried),oldMove=ImageOrder(q.oldMove),oldBuild=ImageOrder(q.oldBuild);
+        {PrependOrders::Batch batch(true);Dispatch(world.actor(),ordertype::MOVE,1);}
+        assert(allocationCalls==0 && constructorCalls==0 && removed==0 && sent.empty() && warnings==1);
+        AssertOrderUnchanged(q.head,head);AssertOrderUnchanged(q.construction,construction);
+        AssertOrderUnchanged(q.carried,carried);AssertOrderUnchanged(q.oldMove,oldMove);AssertOrderUnchanged(q.oldBuild,oldBuild);
+        assert(world.actor().Nanoframe==.5f && world.actor().UnitOrders==q.head);
+    }
+    for(bool rotationFailure:{false,true}) {
+        Reset();Scenario world;PrependOrders::Install();ProductQueue q(world);
+        const auto construction=ImageOrder(q.construction),prefix=ImageOrder(q.prefixTail);
+        const auto oldMove=ImageOrder(q.oldMove),oldBuild=ImageOrder(q.oldBuild);
+        const std::size_t count=allocations.size();
+        if(rotationFailure)throwRotation=true;else failAllocation=1;
+        {
+            PrependOrders::Batch batch(true);Dispatch(world.actor(),ordertype::BUILD,1);
+            throwRotation=false;failAllocation=0;
+            // A failed multi-order gesture must not append its later cells.
+            Dispatch(world.actor(),ordertype::MOVE,1);
+        }
+        assert(allocations.size()==count && removed==0 && destroyed==0 && sent.empty() && warnings==1);
+        AssertOrderUnchanged(q.construction,construction);AssertOrderUnchanged(q.prefixTail,prefix);
+        AssertOrderUnchanged(q.oldMove,oldMove);AssertOrderUnchanged(q.oldBuild,oldBuild);
+        assert(world.actor().UnitOrders==q.head && world.actor().Nanoframe==.5f);
+    }
+    for(unsigned invalid=0;invalid<4;++invalid) {
+        Reset();Scenario world;PrependOrders::Install();ProductQueue q(world);
+        PrependOrders::Batch batch(true);Dispatch(world.actor(),ordertype::MOVE,1);
+        auto* urgent=q.carried->NextOrder;
+        if(invalid==0)factoryConstructionOrder=q.oldMove;
+        else if(invalid==1)q.construction->NextOrder=q.oldMove;
+        else if(invalid==2)urgent->NextOrder=nullptr;
+        else ++world.actor().UnitID;
+        const auto commands=Commands(world.actor());const unsigned calls=allocationCalls;
+        Dispatch(world.actor(),ordertype::BUILD,1);
+        assert(Commands(world.actor())==commands && allocationCalls==calls && removed==0 && sent.empty());
+    }
 #endif
 }
 static void TestRefusalAndStaleIdentity() {
@@ -857,7 +1056,10 @@ int main() {
     TestDeferredBlocksAndIndependentClicks(); TestDeferredMexAndMarginInterceptorsRemainActive();
     TestNativeByteActionABI(); TestActionClassificationCannotEditDestinations();
     TestMoveAndBatchOrder(); TestKnownUserBitFourCanResumeFresh();
-    TestBuildResumptionAndRotation(); TestRefusalAndStaleIdentity(); TestFactoryProductPreservesConstruction();
+    TestBuildResumptionAndRotation(); TestRefusalAndStaleIdentity();
+    TestFactoryProductPrependsPendingWork(); TestFactoryProductBatchAndRotation();
+    TestFactoryProductEmptyFutureBatch(); TestFactoryProductNativeCommandsAndGuards();
+    TestFactoryProductFailureAndStalePrefix();
     TestNativeFailurePreservesQueue(); TestFailedBatchCannotQueueItsTail();
     std::cout << "Production prepend adapter, ownership, Ctrl+Shift and native bridges passed\n";
 #else

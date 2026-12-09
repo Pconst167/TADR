@@ -42,12 +42,25 @@ internal/recovery handlers cannot be interrupted safely. A refused insertion
 leaves the queue untouched and displays a short message; regular commands remain
 available. Idle units use the normal command path instead.
 
+For a unit still being built in a factory, Ctrl+Shift puts the new work first
+after construction finishes, ahead of its previously queued work. Construction,
+native immediate settings and the factory's internal release order stay in
+place. A constructor can prioritize its first buildings this way. Multiple
+commands from one gesture retain their issued order; Shift alone still appends.
+Stop and immediate settings keep their native construction-time behavior.
+
 A batch keeps a fixed resume anchor per unit, so inserting multiple commands
 does not reverse them or repeatedly interrupt the new urgent head. Native
 `0x1000` append-boundary markers remain on the preserved queue, so a later
 ordinary Shift command still appends after the original work. Allocation and
 constructor preflight failures leave existing commands intact; later commands
 for that unit in the failed batch are skipped.
+
+The factory-product path uses the same fresh native order construction and
+insertion helpers, without suspending, cloning or deleting GetBuilt/BeCarried.
+It validates the retained prefix and inserts before a fixed future-work anchor.
+Malformed prefixes, ambiguous append markers and allocation failures leave the
+existing queue intact.
 
 ## Native integration and validation
 

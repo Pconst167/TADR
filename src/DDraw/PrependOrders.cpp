@@ -238,13 +238,66 @@ namespace
             if (CUnitRotate* rotation = CUnitRotate::GetInstance()) rotation->ClearOrderRotation(node);
         }
         void InsertBefore(Unit& unit, Node* node, Node* before) { NativeInsert(&unit, node, before); }
+
+#if FACTORY_PREQUEUE_ENABLE
+        Node* PendingPrefixTail(Unit& unit, Node* construction)
+        {
+            // GetFactoryProductOrder verifies GetBuilt and any native immediate
+            // settings before it. Retain those nodes and their exact state.
+            Node* node = Head(unit);
+            unsigned hops = 0;
+            for (; node && hops < 32; ++hops, node = Next(node))
+            {
+                if (node->Unit_ptr != &unit || (node->Order_State & (0x40000u | 0x8000u))
+                    || Boundary(node)) return nullptr;
+                if (node == construction) break;
+            }
+            if (!node || node != construction || !(node->Order_State & 4u)) return nullptr;
+            for (; hops < 32; ++hops)
+            {
+                Node* next = Next(node);
+                if (!next) return node;
+                if (next == construction || next->Unit_ptr != &unit
+                    || (next->Order_State & 0x40000u)
+                    || !COBSciptHandler_Begin || !COBSciptHandler_End) return nullptr;
+                const COBHandle* begin = *COBSciptHandler_Begin;
+                const COBHandle* end = *COBSciptHandler_End;
+                if (!begin || !end || end <= begin
+                    || next->COBHandler_index >= static_cast<unsigned>(end-begin)) return nullptr;
+                const char* name = begin[next->COBHandler_index].technicalName;
+                if (!name) return nullptr;
+                if (_stricmp(name, "BeCarried") != 0) return node;
+                // Factory attachment is bookkeeping, not queued player work.
+                // Its native constructor normally clears the target reference.
+                if (!(next->Order_State & 4u) || (next->Order_State & 0x8000u)
+                    || Boundary(next) || (next->AttackTargat
+                        && next->AttackTargat != construction->AttackTargat)) return nullptr;
+                node = next;
+            }
+            return nullptr;
+        }
+#endif
     };
 
     PrependQueue::Result InsertNative(NativeEngine& engine, UnitStruct& unit,
-        const NativeEngine::Request& request, PrependQueue::Cursor<NativeEngine>& cursor)
+        const NativeEngine::Request& request, PrependQueue::Cursor<NativeEngine>& cursor,
+        UnitOrdersStruct* construction = nullptr)
     {
         mutating = true;
-        __try { return PrependQueue::Insert(engine, unit, request, cursor); }
+        __try
+        {
+#if FACTORY_PREQUEUE_ENABLE
+            if (construction)
+            {
+                auto* prefixTail = engine.PendingPrefixTail(unit, construction);
+                if (!prefixTail) return PrependQueue::Result::InvalidQueue;
+                return PrependQueue::InsertPending(engine, unit, request, cursor, prefixTail);
+            }
+#else
+            (void)construction;
+#endif
+            return PrependQueue::Insert(engine, unit, request, cursor);
+        }
         __finally { mutating = false; }
     }
 
@@ -382,16 +435,6 @@ namespace PrependOrders
             || context->player != ta->LocalHumanPlayer_PlayerID || !LiveOwned(ta, unit)
             || !LiveTarget(ta, target)) { Warn("invalid command context"); return; }
 
-#if FACTORY_PREQUEUE_ENABLE
-        if (FactoryPrequeue::IsFactoryProduct(unit))
-        {
-            // Construction is a protected native order. Queue this command
-            // after GetBuilt instead of suspending or removing that barrier.
-            NativeSend(action, 1, unit, target, position, param1, param2);
-            return;
-        }
-#endif
-
         Entry* entry = nullptr;
         for (Entry& existing : context->entries)
             if (existing.unit == unit) { entry = &existing; break; }
@@ -406,7 +449,12 @@ namespace PrependOrders
         }
         if (entry->failed) return;
         if (!SameEntry(*entry, ta)) { entry->failed = true; Warn("unit identity changed"); return; }
-        if (!entry->appendNative && !entry->cursor.initialized && Idle(*unit)) entry->appendNative = true;
+        UnitOrdersStruct* construction = nullptr;
+#if FACTORY_PREQUEUE_ENABLE
+        // Also cover the brief completed-but-not-yet-released GetBuilt phase.
+        construction = FactoryPrequeue::GetFactoryProductOrder(unit, true);
+#endif
+        if (!construction && !entry->appendNative && !entry->cursor.initialized && Idle(*unit)) entry->appendNative = true;
         if (entry->appendNative)
         {
             // There is nothing to suspend. Keep native append semantics for
@@ -421,6 +469,12 @@ namespace PrependOrders
         request.position = position ? *position : Position_Dword{};
         request.param1 = param1; request.param2 = param2;
         request.kind = KindFor(request.action, *unit, target, request.position);
+        if (construction && (!request.kind || request.kind == ordertype::STOP))
+        {
+            // Keep native Stop/settings handling while construction is active.
+            NativeSend(action, 1, unit, target, position, param1, param2);
+            return;
+        }
         if (!request.kind || request.kind == ordertype::STOP) { Warn("unsupported urgent action"); return; }
         request.flags = 1u | 0x2000u; // Fresh explicit user command; never an append boundary.
         if (request.kind == ordertype::BUILD)
@@ -428,7 +482,7 @@ namespace PrependOrders
         NativeEngine engine;
         // Separate SEH envelope resets the guard even if a native handler
         // raises an exception caught by the outer game window procedure.
-        const PrependQueue::Result result = InsertNative(engine, *unit, request, entry->cursor);
+        const PrependQueue::Result result = InsertNative(engine, *unit, request, entry->cursor, construction);
         if (result != PrependQueue::Result::Inserted) { entry->failed = true; Warn("unsupported current order or full/invalid queue"); return; }
         if (successLogs < 32)
         {
@@ -495,7 +549,7 @@ namespace PrependOrders
             return;
         }
         installed = true;
-        IDDrawSurface::OutptTxt("[QueuePrepend] build=ctrl-shift-v4");
+        IDDrawSurface::OutptTxt("[QueuePrepend] build=ctrl-shift-v5");
     }
 }
 #else
