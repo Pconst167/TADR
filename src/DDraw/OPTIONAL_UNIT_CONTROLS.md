@@ -84,8 +84,9 @@ Hold the configured Autoclick Key and click–move–click to place a filled gri
 Dragging and releasing the mouse also commits it. Both gestures work on the
 battlefield and megamap. Wheel input changes spacing. Add Alt for the original
 row tool, including diagonals and its row optimizer; pressing or releasing Alt
-during a preview changes the planned shape. Placement follows horizontal rows,
-working toward the selected constructor's side of the grid. The native engine
+during a preview changes the planned shape. The first click sets the first
+build site. The grid follows the drag across the first horizontal row and
+reverses direction on each subsequent row. The native engine
 still decides building legality, reachability and pathfinding.
 
 An included formation feature can be disabled locally with

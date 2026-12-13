@@ -12,7 +12,7 @@ args = parser.parse_args()
 data = args.dll.read_bytes()
 checks = ((b'[DrawnMove] build=alt-v6', args.formations),
           (b'[MexUpgrade] build=hover-placement-v17', args.mex),
-          (b'[BuildRectangle] row-alt-v6', args.grid))
+          (b'[BuildRectangle] draw-origin-v7', args.grid))
 for marker, enabled in checks:
     if (marker in data) != bool(enabled):
         raise SystemExit('Wrong feature selection for ' + marker.decode())

@@ -60,6 +60,9 @@ HARNESS = r'''
 
 #define USEMEGAMAP 1
 #define MAX_SPACING 10
+#if MEX_UPGRADE_ENABLE
+namespace MexUpgrade { bool Enabled() { return true; } }
+#endif
 using HWND = void*;
 using UINT = unsigned;
 using WPARAM = std::uintptr_t;
@@ -377,6 +380,7 @@ static void TestExtractorGridOverridesOnlyExtractorRings() {
             hook.hoveredUnit = 17; // Existing mex, on either view.
             keys[hook.VirtualKeyCode] = true; keys[VK_MENU] = alt;
             hook.Dispatch(WM_MOUSEMOVE, 0, Point(200,120));
+#if MEX_UPGRADE_ENABLE
             assert(!hook.RingWrite && hook.ringCalculations == 0);
             Begin(hook, overview);
             assert(!hook.RingWrite);
@@ -387,8 +391,15 @@ static void TestExtractorGridOverridesOnlyExtractorRings() {
             assert(hook.commits.size() == 1 && hook.commits[0].lineMode == alt
                 && hook.commits[0].spacing == 1 && hook.ringCalculations == 0);
             ExpectCleared(hook);
+#else
+            // Without extractor upgrades, the normal ring tool owns this click.
+            assert(hook.RingWrite && hook.ringCalculations == 1);
+            assert(!hook.Dispatch(WM_LBUTTONDOWN, MK_LBUTTON, Point(200,120)));
+            assert(hook.RingWrite && !hook.WriteLine && hook.commits.empty());
+#endif
         }
 
+#if MEX_UPGRADE_ENABLE
         CTAHook stale; control.overview = overview;
         stale.state.UnitDef[1].extractsmetal = 4.0f;
         stale.RingWrite = true; stale.XMatrix[0] = stale.YMatrix[0] = 111;
@@ -405,6 +416,7 @@ static void TestExtractorGridOverridesOnlyExtractorRings() {
         keys[VK_LBUTTON] = false;
         assert(stale.Dispatch(WM_LBUTTONUP, 0, Point(300,240)));
         assert(stale.commits.size() == 1 && stale.commits[0].lineMode == alt);
+#endif
 
         CTAHook ordinary; control.overview = overview;
         ordinary.hoveredUnit = 17;

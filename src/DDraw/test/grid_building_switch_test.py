@@ -186,7 +186,7 @@ static void TestRowCapacityAndSafeRejection() {
 static void TestDefaultGridAndLiveModeRefresh() {
     CTAHook hook; hook.EndX = 224; hook.EndY = 384; hook.OptimizeRows = true;
     const std::vector<std::pair<int,int>> rectangle = {
-        {224,384},{192,384},{160,384},{160,352},{192,352},{224,352},{224,320},{192,320},{160,320}};
+        {160,320},{192,320},{224,320},{224,352},{192,352},{160,352},{160,384},{192,384},{224,384}};
     const std::vector<std::pair<int,int>> diagonal = {{160,320},{192,352},{224,384}};
     hook.CalculateLine();
     assert(!hook.RectangleLineMode && hook.RectangleValid && hook.Direction == 0);
@@ -216,12 +216,11 @@ static void TestDefaultGridAndLiveModeRefresh() {
 
 
 #if GRID_BUILDING_ENABLE
-static void TestBuilderWithoutAIPlan() {
+static void TestMovingBuilderKeepsFirstCorner() {
     altHeld = false;
-    CTAHook hook; hook.EndX = 224; hook.EndY = 384;
+    CTAHook hook; hook.EndX = 95; hook.EndY = 285;
     PlayerStruct& owner = hook.state.Players[0];
     UnitDefStruct type;
-    type.CANBUILD_ptr = nullptr; // Human constructors can have no AI build plan.
     type.UnitTypeMask_0 = builder | canmove;
     UnitStruct unit;
     unit.UnitID = 1; unit.Owner_PlayerPtr0 = &owner; unit.UnitType = &type;
@@ -229,20 +228,19 @@ static void TestBuilderWithoutAIPlan() {
     unit.IsUnit = &unit; unit.XPos = hook.EndX; unit.YPos = hook.EndY;
     owner.Units = owner.UnitsAry_End = &unit;
     hook.CalculateLine();
-    auto points = Snapshot(hook);
-    assert(hook.RectangleValid && points.size() == 9);
-    assert(points.back() == std::make_pair(hook.EndX,hook.EndY));
-    type.UnitTypeMask_0 = canmove; // A non-constructor must not bias the sweep.
-    hook.CalculateLine(); points = Snapshot(hook);
-    assert(points.back() == std::make_pair(hook.StartX,hook.StartY));
-    std::cout << "Builder centroid uses capability without requiring an AI plan\n";
+    const std::vector<std::pair<int,int>> expected = {
+        {160,320},{128,320},{96,320},{96,288},{128,288},{160,288}};
+    assert(hook.RectangleValid && Snapshot(hook) == expected);
+    unit.XPos = hook.StartX; unit.YPos = hook.StartY;
+    ExpectPlan(hook, expected, 0);
+    std::cout << "Grid order follows the first corner even when the builder moves\n";
 }
 #endif
 
 int main(int argc, char** argv) {
     assert(argc == 2); altHeld = std::string(argv[1]) == "1";
 #if GRID_BUILDING_ENABLE
-    if (!altHeld) { TestDefaultGridAndLiveModeRefresh(); TestBuilderWithoutAIPlan(); return 0; }
+    if (!altHeld) { TestDefaultGridAndLiveModeRefresh(); TestMovingBuilderKeepsFirstCorner(); return 0; }
 #endif
     TestKnownRows();
     TestRowsAcrossAnglesAndSpacing();
@@ -261,7 +259,7 @@ def main():
         api = preprocess(header,formations,mex,grid)
         assert ('bool CTAHook::RectangleGestureMessage(' in output) == bool(grid)
         assert ('if (RectangleGestureMessage(' in output) == bool(grid)
-        assert ('[BuildRectangle] row-alt-v6' in output) == bool(grid)
+        assert ('[BuildRectangle] draw-origin-v7' in output) == bool(grid)
         assert ('RefreshRectangleFootprint();' in output) == bool(grid)
         assert ('bool CTAHook::IsExtractorGridBuild() const' in output) == bool(grid)
         assert ('&& !IsExtractorGridBuild()' in output) == bool(grid)
