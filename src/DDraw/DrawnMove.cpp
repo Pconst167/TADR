@@ -239,9 +239,13 @@ namespace
         __try { Issue(ta); }
         __finally { Finish(); }
     }
+    // TA normally treats MouseOverUnit as the order target. A gesture that
+    // started on empty ground must keep its map coordinates even if released
+    // over a unit. Clear it at every send in case a callback refreshed it.
     void DispatchFormation(TAdynmemStruct* ta, PlayerStruct* owner, UnitStruct* first, UnitStruct* last,
         const std::vector<SelectionRef>& selection, const std::vector<SelectionRef>& targets,
         const std::vector<Position_Dword>& destinations, bool shift, unsigned char prepared) {
+        const unsigned short hovered=ta->MouseOverUnit;
         __try {
             for (std::size_t i=0; i<targets.size(); ++i) {
                 // Recheck after every engine call. Do not touch a retired slot
@@ -254,25 +258,30 @@ namespace
                 unit->UnitSelected |= UnitSelected_State;
                 UpdateSelectUnitEffect();
                 const Position_Dword& p=destinations[i];
+                ta->MouseOverUnit=0;
                 SendOrder(p.X,p.Y,p.Z,ordertype::MOVE,shift);
             }
         }
         __finally {
+            ta->MouseOverUnit=hovered;
             RestoreSelection(ta,owner,first,last,selection,shift,prepared);
         }
     }
     void DispatchGroup(TAdynmemStruct* ta, PlayerStruct* owner, UnitStruct* first, UnitStruct* last,
         const std::vector<SelectionRef>& selection, const Position_Dword& position, bool shift,
         unsigned char prepared) {
+        const unsigned short hovered=ta->MouseOverUnit;
         __try {
             if (SameSlotBlock(owner,first,last)) {
                 ClearSelection(first,last);
                 ApplyLiveSelection(owner,selection);
                 UpdateSelectUnitEffect();
+                ta->MouseOverUnit=0;
                 SendOrder(position.X,position.Y,position.Z,ordertype::MOVE,shift);
             }
         }
         __finally {
+            ta->MouseOverUnit=hovered;
             RestoreSelection(ta,owner,first,last,selection,shift,prepared);
         }
     }
@@ -295,7 +304,7 @@ namespace
 namespace DrawnMove
 {
     void LogBuild() {
-        IDDrawSurface::OutptTxt("[DrawnMove] build=alt-v7");
+        IDDrawSurface::OutptTxt("[DrawnMove] build=alt-v8");
 #if USEMEGAMAP
         IDDrawSurface::OutptTxt("[DrawnMove] compiled-megamap=enabled");
 #else

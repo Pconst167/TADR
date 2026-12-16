@@ -61,7 +61,8 @@ struct TAdynmemStruct {
     RECT GameSreen_Rect={128,32,1023,735};
     int EyeBallMapXPos=0,EyeBallMapYPos=0,MapSizeX=4096,MapSizeY=4096;
     int FeatureMapSizeX=256,FeatureMapSizeY=264,SeaLevel=0;
-    int MouseOverUnit=0,CurrentCursora_Index=cursormove,InterfaceType=1;
+    unsigned short MouseOverUnit=0;
+    int CurrentCursora_Index=cursormove,InterfaceType=1;
     UnitStruct* BeginUnitsArray_p=nullptr;
     UnitStruct* EndOfUnitsArray_p=nullptr;
 };
@@ -100,17 +101,18 @@ void SetCapture(HWND w) { capture=w; }
 void GetPosition_Dword(int x,int y,Position_Dword* p) { p->X=x; p->Y=y; p->Z=0; }
 int GetPosHeight(Position_Dword*) { return 0; }
 void UpdateSelectUnitEffect() {}
-struct Order { unsigned x,y,z; bool shift; std::vector<int> selected; };
+struct Order { unsigned x,y,z; bool shift; std::vector<int> selected; int target; };
 std::vector<Order> orders;
 std::function<void(std::size_t)> dispatchCallback;
 void SendOrder(unsigned x,unsigned y,unsigned z,int kind,bool shift) {
     assert(kind==ordertype::MOVE);
-    Order order={x,y,z,shift,{}};
-    // Match the retail dispatcher: local player's INCLUSIVE slot block,
-    // selection bit only; it does not reject free/dead UnitID entries.
+    Order order={x,y,z,shift,{},world.MouseOverUnit};
+    // Like TA's dispatcher: the local inclusive slot block, selection bit only, and
+    // never the hovered unit, which is the order's target.
     auto& owner=world.Players[world.LocalHumanPlayer_PlayerID];
     for (auto* u=owner.Units;u<=owner.UnitsAry_End;++u)
-        if (u->UnitSelected & UnitSelected_State) order.selected.push_back(int(u-world.BeginUnitsArray_p));
+        if ((u->UnitSelected & UnitSelected_State)
+            && !(order.target && u==world.BeginUnitsArray_p+order.target)) order.selected.push_back(int(u-world.BeginUnitsArray_p));
     orders.push_back(order);
     // The dispatcher is allowed to change other state. Restoration must not
     // overwrite the whole UnitSelected word from an earlier snapshot.

@@ -76,6 +76,59 @@ void TestRightClickGround() {
     assert(!event(WM_LBUTTONDOWN));assert(!event(WM_RBUTTONDOWN));
 }
 
+// Regression: TA's dispatcher takes the hovered unit as the order's target, and the
+// hover follows the live cursor during a drag. A formation never has a target.
+void TestReleaseOverUnit() {
+    for (int interface : {0,1}) for (bool mega : {false,true}) for (bool queue : {false,true})
+        for (bool prepared : {false,true}) for (bool drag : {false,true}) for (int hover : {1,3,4}) {
+#if !USEMEGAMAP
+        if (mega) continue;
+#endif
+        const bool left=interface==0 || prepared;
+        const UINT down=left ? WM_LBUTTONDOWN : WM_RBUTTONDOWN, up=left ? WM_LBUTTONUP : WM_RBUTTONUP;
+        const unsigned keys=queue ? MK_SHIFT : 0;
+        const int endX=drag ? 500 : 301;
+        reset(interface);megaController.visible=mega;
+        if (prepared) world.PrepareOrder_Type=ordertype::MOVE;
+        assert(event(down,300,200,keys,true,mega));
+        if (drag) event(WM_MOUSEMOVE,endX,200,keys);
+        // Selected, unselected, or another player's unit. A callback can
+        // refresh the hover between successive orders in the batch.
+        world.MouseOverUnit=static_cast<unsigned short>(hover);
+        dispatchCallback=[](std::size_t) { world.MouseOverUnit=2; };
+        assert(event(up,endX,200,keys));
+        assert(world.MouseOverUnit==hover);
+        if (diagnosticNoOrders) { assert(orders.empty());continue; }
+        assert(orders.size()==(drag ? 3u : 1u));
+        std::vector<int> ordered;
+        std::vector<unsigned> xs;
+        for (const auto& order:orders) {
+            assert(order.target==0 && order.shift==queue);
+            xs.push_back(order.x);
+            ordered.insert(ordered.end(),order.selected.begin(),order.selected.end());
+        }
+        if (drag) {
+            std::sort(xs.begin(),xs.end());
+            const unsigned first=mega ? 400 : 172;
+            const unsigned step=mega ? 400 : 100;
+            assert((xs==std::vector<unsigned>{first,first+step,first+2*step}));
+        }
+        std::sort(ordered.begin(),ordered.end());
+        assert((ordered==std::vector<int>{0,1,2}));
+        selected();
+        // Restored even when the dispatch stops early.
+        reset(interface);megaController.visible=mega;
+        if (prepared) world.PrepareOrder_Type=ordertype::MOVE;
+        dispatchCallback=[](std::size_t) { world.Players[0].UnitsAry_End=units+2; };
+        assert(event(down,300,200,keys,true,mega));
+        if (drag) event(WM_MOUSEMOVE,endX,200,keys);
+        world.MouseOverUnit=static_cast<unsigned short>(hover);
+        assert(event(up,endX,200,keys));
+        assert(orders.size()==1 && world.MouseOverUnit==hover);
+    }
+    reset(1);
+}
+
 void TestGestureLogLimit() {
     for (int i=0;i<64;++i) {
         reset();
@@ -248,6 +301,7 @@ int main() {
 #else
     TestGestureLogLimit();
     TestRightClickGround();
+    TestReleaseOverUnit();
     TestRapidDoubleClickGestures();
     TestQueueInsertModifier();
 #if defined(_DEBUG) && DRAWN_MOVE_TEST_NO_ORDERS

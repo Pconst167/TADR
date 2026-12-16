@@ -47,6 +47,10 @@ selected profile independently of these Linux adapters.
   and large groups.
 - In both normal view and megamap, confirm the preview matches the release destinations at multiple resolutions,
   on slopes, near water, near map boundaries and while edge-scrolling.
+- Start on empty ground and release over a selected unit, another friendly
+  unit, or an enemy. Check that each unit receives a separate ground move
+  matching the preview on the battlefield and megamap. A press that starts
+  on a unit should still use the ordinary unit action.
 - Alt-drawn formations replace current orders. Shift+Alt queues a distinct
   destination for each unit without clearing older orders; releasing Shift
   during the gesture does not change the captured queue mode.

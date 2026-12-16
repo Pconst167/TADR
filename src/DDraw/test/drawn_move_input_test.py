@@ -150,7 +150,7 @@ with tempfile.TemporaryDirectory() as temp:
                         '-I', str(root), '-I', str(root.parent), str(path / 'test.cpp'),
                         '-o', str(path / 'test')], check=True)
         # An omitted feature contributes no build marker or gesture implementation.
-        assert (b'[DrawnMove] build=alt-v7' in (path / 'test').read_bytes()) == bool(enabled)
+        assert (b'[DrawnMove] build=alt-v8' in (path / 'test').read_bytes()) == bool(enabled)
         # Both release knob values must dispatch orders; the diagnostic key is
         # absent from release code, rather than merely defaulting to false.
         assert (b'DrawnMoveTestNoOrders' in (path / 'test').read_bytes()) == bool(enabled and debug)
