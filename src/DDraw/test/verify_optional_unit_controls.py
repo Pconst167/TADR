@@ -10,7 +10,7 @@ parser.add_argument('--mex', type=int, choices=(0,1), required=True)
 parser.add_argument('--grid', type=int, choices=(0,1), required=True)
 args = parser.parse_args()
 data = args.dll.read_bytes()
-checks = ((b'[DrawnMove] build=alt-v6', args.formations),
+checks = ((b'[DrawnMove] build=alt-v7', args.formations),
           (b'[MexUpgrade] build=hover-placement-v17', args.mex),
           (b'[BuildRectangle] draw-origin-v7', args.grid))
 for marker, enabled in checks:

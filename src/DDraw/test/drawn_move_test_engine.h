@@ -34,7 +34,7 @@ namespace ordertype { enum { STOP=1, MOVE=2, ATTACK=3 }; }
 struct RECT { int left,top,right,bottom; };
 struct POINT { int x,y; };
 struct Position_Dword { unsigned short X=0,Y=0,Z=0; };
-struct UnitDef { unsigned UnitTypeMask_0=1; int bmcode=1; };
+struct UnitDef { unsigned UnitTypeMask_0=1, UnitTypeMask_1=0x80; int bmcode=1; };
 using UnitDefStruct=UnitDef;
 struct PlayerStruct;
 struct UnitStruct {

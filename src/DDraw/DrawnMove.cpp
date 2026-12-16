@@ -70,6 +70,9 @@ namespace
             && !(ta->Players[player].PlayerInfo->PropertyMask & WATCH)
             && ta->Players[player].My_PlayerType == Player_LocalHuman;
     }
+    // The low bit of +0x241 stores the standing move order. Check the
+    // actual canmove bit at +0x245, including for commanders on Hold Position.
+    constexpr unsigned long UnitDefCanMove = 1ul << 7;
     bool SelectedMobile(UnitStruct* u, PlayerStruct* owner) {
         return u->UnitID && u->Owner_PlayerPtr0 == owner && u->UnitType
             && (u->UnitSelected & UnitSelected_State) && (u->UnitSelected & 0x10000000)
@@ -78,7 +81,7 @@ namespace
                 || FactoryPrequeue::IsFactoryProduct(u)
 #endif
                 )
-            && (u->UnitType->UnitTypeMask_0 & canmove) && u->UnitType->bmcode != 0;
+            && (u->UnitType->UnitTypeMask_1 & UnitDefCanMove) && u->UnitType->bmcode != 0;
     }
     bool ValidGesture(TAdynmemStruct* ta) {
         if (!Playable(ta) || ta != g.world || ta->LocalHumanPlayer_PlayerID != g.player
@@ -292,7 +295,7 @@ namespace
 namespace DrawnMove
 {
     void LogBuild() {
-        IDDrawSurface::OutptTxt("[DrawnMove] build=alt-v6");
+        IDDrawSurface::OutptTxt("[DrawnMove] build=alt-v7");
 #if USEMEGAMAP
         IDDrawSurface::OutptTxt("[DrawnMove] compiled-megamap=enabled");
 #else
@@ -374,11 +377,12 @@ namespace DrawnMove
         // entering here. Resolve its contextual cursor now instead of using
         // the previous frame's cursor (which may still indicate a unit).
         const int cursor=fromMegamap ? CorretCursor_InGame(ta->PrepareOrder_Type) : ta->CurrentCursora_Index;
-        // In the right-button interface, STOP means contextual input: the
-        // megamap can legitimately retain the ordinary arrow over empty ground
-        // until a movement-button press. It is not an invalid move cursor.
+        // In right-click mode TA shows an arrow over empty ground. The
+        // megamap can also show it in either layout until the next frame.
+        const bool rightInterface=ta->InterfaceType != 0;
         const bool movementCursor=cursor == cursormove
-            || (fromMegamap && cursor == cursornormal && ta->PrepareOrder_Type == ordertype::STOP);
+            || ((rightInterface || fromMegamap) && cursor == cursornormal
+                && ta->PrepareOrder_Type == ordertype::STOP);
         if (!enabled || ta->MouseOverUnit || !movementCursor) {
             if (trace) IDDrawSurface::OutptFmtTxt(
                 "[DrawnMove] megamap rejected: enabled=%d hover=%u cursor=%d prepared=%u",
@@ -387,7 +391,7 @@ namespace DrawnMove
         }
         const bool explicitMove=ta->PrepareOrder_Type == ordertype::MOVE;
         if (!explicitMove && ta->PrepareOrder_Type != ordertype::STOP) return false;
-        const UINT moveButton=explicitMove || ta->InterfaceType == 0 ? WM_LBUTTONDOWN : WM_RBUTTONDOWN;
+        const UINT moveButton=explicitMove || !rightInterface ? WM_LBUTTONDOWN : WM_RBUTTONDOWN;
         if (message != moveButton) return false;
         Point point;
         if (!GroundPoint(ta,x,y,point)) {

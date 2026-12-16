@@ -35,6 +35,47 @@ constexpr bool diagnosticNoOrders =
     false;
 #endif
 
+// TA shows a plain arrow over empty terrain in the right-click interface.
+// Exercise the actual cursor as well as the explicit movement cursor.
+void TestRightClickGround() {
+    for (bool queue : {false,true}) for (int cursor : {cursornormal,cursormove}) {
+        const unsigned keys=queue ? MK_SHIFT : 0;
+        reset(1);world.CurrentCursora_Index=cursor;
+        assert(!event(WM_LBUTTONDOWN,300,300,keys));
+        assert(event(WM_RBUTTONDOWN,300,300,keys));
+        assert(DrawnMove::OwnsInput() && capture!=0);
+        event(WM_MOUSEMOVE,400,300,keys);
+        assert(orders.empty());
+        assert(event(WM_RBUTTONUP,500,300,keys));
+        assert(!DrawnMove::OwnsInput() && capture==0);
+        assert(orders.size()==(diagnosticNoOrders ? 0 : 3));
+        for(const auto& order:orders) assert(order.selected.size()==1 && order.shift==queue);
+        selected();
+
+        reset(1);world.CurrentCursora_Index=cursor;
+        assert(event(WM_RBUTTONDOWN,300,300,keys));
+        assert(event(WM_RBUTTONUP,301,300,keys));
+        assert(orders.size()==(diagnosticNoOrders ? 0 : 1));
+        if (!orders.empty()) assert(orders[0].selected.size()==3 && orders[0].shift==queue);
+    }
+    // Two mobile units on Hold Position and a stationary unit with the
+    // old flag set. Only the first two should receive formation orders.
+    reset(1);world.CurrentCursora_Index=cursornormal;
+    defs[0].UnitTypeMask_0=defs[1].UnitTypeMask_0=0;
+    defs[2].UnitTypeMask_1=0;
+    assert(event(WM_RBUTTONDOWN));assert(event(WM_RBUTTONUP,500,300));
+    assert(orders.size()==(diagnosticNoOrders ? 0 : 2));
+    selected();
+
+    reset(1);world.CurrentCursora_Index=cursornormal;
+    altHeld=false;assert(!event(WM_RBUTTONDOWN));
+    altHeld=true;world.MouseOverUnit=2;assert(!event(WM_RBUTTONDOWN));
+    world.MouseOverUnit=0;world.PrepareOrder_Type=ordertype::MOVE;
+    assert(!event(WM_LBUTTONDOWN));assert(!event(WM_RBUTTONDOWN));
+    reset(0);world.CurrentCursora_Index=cursornormal;
+    assert(!event(WM_LBUTTONDOWN));assert(!event(WM_RBUTTONDOWN));
+}
+
 void TestGestureLogLimit() {
     for (int i=0;i<64;++i) {
         reset();
@@ -206,6 +247,7 @@ int main() {
     return 0;
 #else
     TestGestureLogLimit();
+    TestRightClickGround();
     TestRapidDoubleClickGestures();
     TestQueueInsertModifier();
 #if defined(_DEBUG) && DRAWN_MOVE_TEST_NO_ORDERS
@@ -387,8 +429,6 @@ int main() {
     for(const auto& order:orders) { assert(order.shift && order.y==600 && order.selected.size()==1);xs.push_back(order.x); }
     std::sort(xs.begin(),xs.end());assert((xs==std::vector<unsigned>{400,800,1200}));
     assert(megaController.cursorX==500 && megaController.cursorY==200);
-    // The normal battlefield still requires the existing move cursor.
-    reset();world.CurrentCursora_Index=cursornormal;assert(!event(WM_RBUTTONDOWN));
     // A megamap click remains a single group order in its coordinate space.
     reset();megaController.visible=true;
     assert(event(WM_RBUTTONDOWN,300,200,0,true,true));event(WM_RBUTTONUP,300,200);

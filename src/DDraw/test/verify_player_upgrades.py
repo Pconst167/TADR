@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 
 MARKERS = (
-    b'[DrawnMove] build=alt-v6',
+    b'[DrawnMove] build=alt-v7',
     b'[MexUpgrade] build=native-occupancy-v4',
     b'[BuildRectangle] draw-origin-v7',
     b'[QueuePrepend] build=ctrl-shift-v5',

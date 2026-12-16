@@ -144,13 +144,13 @@ with tempfile.TemporaryDirectory() as temp:
             '#include "drawn_move_test_engine.h"\n' + variant +
             '\n#include "drawn_move_input_cases.h"\n')
         subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
-                        '-fsanitize=address,undefined', '-g', f'-DTDRAW_CONFIG_{args.mod}',
+                        '-fsanitize=address,undefined', '-no-pie', '-g', f'-DTDRAW_CONFIG_{args.mod}',
                         *(['-D_DEBUG'] if debug else []),
                         f'-DDRAWN_MOVE_TEST_PREVIEW={preview}', f'-DDRAWN_MOVE_TEST_NO_ORDERS={no_orders}',
                         '-I', str(root), '-I', str(root.parent), str(path / 'test.cpp'),
                         '-o', str(path / 'test')], check=True)
         # An omitted feature contributes no build marker or gesture implementation.
-        assert (b'[DrawnMove] build=alt-v6' in (path / 'test').read_bytes()) == bool(enabled)
+        assert (b'[DrawnMove] build=alt-v7' in (path / 'test').read_bytes()) == bool(enabled)
         # Both release knob values must dispatch orders; the diagnostic key is
         # absent from release code, rather than merely defaulting to false.
         assert (b'DrawnMoveTestNoOrders' in (path / 'test').read_bytes()) == bool(enabled and debug)
